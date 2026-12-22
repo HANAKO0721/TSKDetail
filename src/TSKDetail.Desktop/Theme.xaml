@@ -1,0 +1,389 @@
+<ResourceDictionary xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+ xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+ xmlns:system="clr-namespace:System;assembly=mscorlib">
+ <system:Double x:Key="ControlStripWidth">206</system:Double>
+ <system:Double x:Key="ControlStripHeight">34</system:Double>
+ <LinearGradientBrush x:Key="PanelShell" StartPoint="0,0" EndPoint=".85,1">
+  <GradientStop Color="#172448" Offset="0" />
+  <GradientStop Color="#0C132C" Offset=".54" />
+  <GradientStop Color="#121939" Offset="1" />
+ </LinearGradientBrush>
+ <LinearGradientBrush x:Key="PanelFrame" StartPoint="0,0" EndPoint="1,1">
+  <GradientStop Color="#BBE8FF" Offset="0" />
+  <GradientStop Color="#8299E2" Offset=".5" />
+  <GradientStop Color="#D4B8F9" Offset="1" />
+ </LinearGradientBrush>
+ <SolidColorBrush x:Key="RushMint" Color="#6FF4C5" />
+ <SolidColorBrush x:Key="NonCritInk" Color="#8DEFFA" />
+ <SolidColorBrush x:Key="AlertInk" Color="#FFACA8" />
+ <SolidColorBrush x:Key="AlertBack" Color="#503043" />
+ <SolidColorBrush x:Key="PanelInk" Color="#F0F2FF" />
+ <SolidColorBrush x:Key="PanelMuted" Color="#CAD4F5" />
+ <SolidColorBrush x:Key="PanelAccent" Color="#B9C9FF" />
+ <SolidColorBrush x:Key="PanelGold" Color="#FFE273" />
+ <SolidColorBrush x:Key="PanelHighlight" Color="#FFE39C" />
+ <SolidColorBrush x:Key="PanelFocus" Color="#54E9FC" />
+ <SolidColorBrush x:Key="PanelLine" Color="#707D94D7" />
+ <SolidColorBrush x:Key="PanelInnerLine" Color="#506983CD" />
+ <SolidColorBrush x:Key="PanelHeader" Color="#C0111B39" />
+ <SolidColorBrush x:Key="PanelChrome" Color="#F126325A" />
+ <SolidColorBrush x:Key="PanelTile" Color="#DD2C365E" />
+ <SolidColorBrush x:Key="PanelForecast" Color="#800B112A" />
+ <SolidColorBrush x:Key="PanelForecastHead" Color="#172447" />
+ <SolidColorBrush x:Key="PanelHover" Color="#795365A1" />
+ <SolidColorBrush x:Key="PanelPressed" Color="#A15B70AE" />
+ <SolidColorBrush x:Key="PanelSelected" Color="#DA2A4078" />
+ <SolidColorBrush x:Key="PanelPopup" Color="#242E52" />
+ <SolidColorBrush x:Key="PanelTrack" Color="#465787" />
+ <SolidColorBrush x:Key="PanelThumbInk" Color="#A9BAEC" />
+ <SolidColorBrush x:Key="PanelSwitchOn" Color="#397ACD" />
+ <SolidColorBrush x:Key="PanelRibbon" Color="#3C6E8AEA" />
+ <SolidColorBrush x:Key="PanelRibbonAccent" Color="#456E6FCC" />
+ <LinearGradientBrush x:Key="PanelRibbonStroke" StartPoint="0,0" EndPoint="1,0">
+  <GradientStop Color="#00FFE39C" Offset="0" />
+  <GradientStop Color="#BAFFE39C" Offset=".4" />
+  <GradientStop Color="#9489DFFF" Offset="1" />
+ </LinearGradientBrush>
+
+ <Geometry x:Key="StarGlyph">M10,0 Q11,8 20,10 Q11,12 10,20 Q8,12 0,10 Q8,8 10,0 Z</Geometry>
+ <Geometry x:Key="SwordGlyph">M2,17 L7,12 5,10 7,8 9,10 15,3 20,2 19,7 12,13 14,15 12,17 10,15 5,20 Z</Geometry>
+ <Geometry x:Key="BurstGlyph">M10,0 L12,6 17,2 15,8 21,9 15,11 19,17 13,14 11,21 9,15 4,19 6,13 0,12 6,9 2,4 8,7 Z</Geometry>
+ <Geometry x:Key="TargetGlyph">M10,3 A7,7 0 1 0 10,17 A7,7 0 1 0 10,3 M10,0 L10,5 M10,15 L10,20 M0,10 L5,10 M15,10 L20,10 M10,9 L10,11</Geometry>
+ <Geometry x:Key="CriticalGlyph">M10,0 L12.5,6.5 19,3 16,9 21,12 14,13 14,20 10,15 5,20 6,13 0,11 7,8 4,3 9,6 Z</Geometry>
+ <Geometry x:Key="CriticalDamageGlyph">M0,12 L7,9 13,2 10,9 15,9 8,13 3,20 6,13 Z M11,14 L16,10 21,3 19,10 23,10 18,13 13,20 15,14 Z</Geometry>
+ <Geometry x:Key="ClockGlyph">M10,5 A7.5,7.5 0 1 0 10,20 A7.5,7.5 0 1 0 10,5 M8,1 L12,1 M10,1 L10,5 M15,6 L17,4 M10,8 L10,13 13,13</Geometry>
+
+ <Style x:Key="QuietText" TargetType="TextBlock">
+  <Setter Property="Foreground" Value="{DynamicResource PanelMuted}" />
+  <Setter Property="FontSize" Value="11" />
+ </Style>
+ <Style x:Key="OptionalText" TargetType="TextBlock" BasedOn="{StaticResource QuietText}">
+  <Setter Property="TextWrapping" Value="Wrap" />
+  <Style.Triggers>
+   <Trigger Property="Text" Value=""><Setter Property="Visibility" Value="Collapsed" /></Trigger>
+  </Style.Triggers>
+ </Style>
+ <Style x:Key="PanelNumber" TargetType="TextBlock">
+  <Setter Property="FontFamily" Value="Segoe UI" />
+  <Setter Property="FontSize" Value="22" />
+  <Setter Property="FontStyle" Value="Italic" />
+  <Setter Property="FontWeight" Value="SemiBold" />
+  <Setter Property="VerticalAlignment" Value="Center" />
+ </Style>
+ <Style x:Key="ForecastNumber" TargetType="TextBlock" BasedOn="{StaticResource PanelNumber}">
+  <Setter Property="FontSize" Value="19" />
+ </Style>
+ <Style x:Key="ForecastScope" TargetType="TextBlock" BasedOn="{StaticResource OptionalText}">
+  <Setter Property="FontSize" Value="10" />
+  <Setter Property="TextAlignment" Value="Center" />
+ </Style>
+ <Style x:Key="PanelCard" TargetType="Border">
+  <Setter Property="Background" Value="{DynamicResource PanelTile}" />
+  <Setter Property="BorderBrush" Value="{DynamicResource PanelLine}" />
+  <Setter Property="BorderThickness" Value="1" />
+  <Setter Property="CornerRadius" Value="8" />
+  <Setter Property="Padding" Value="10,3" />
+  <Setter Property="MinHeight" Value="36" />
+ </Style>
+ <Style x:Key="CardGlyph" TargetType="Path">
+  <Setter Property="Width" Value="17" />
+  <Setter Property="Height" Value="17" />
+  <Setter Property="Stretch" Value="Uniform" />
+  <Setter Property="VerticalAlignment" Value="Center" />
+  <Setter Property="Margin" Value="0,0,8,0" />
+ </Style>
+ <Style x:Key="CardLabel" TargetType="TextBlock">
+  <Setter Property="Foreground" Value="{DynamicResource PanelAccent}" />
+  <Setter Property="VerticalAlignment" Value="Center" />
+  <Setter Property="Margin" Value="0,0,10,0" />
+ </Style>
+
+ <Style TargetType="Button">
+  <Setter Property="Padding" Value="10,5" />
+  <Setter Property="Background" Value="{DynamicResource PanelTile}" />
+  <Setter Property="Foreground" Value="{DynamicResource PanelInk}" />
+  <Setter Property="BorderBrush" Value="{DynamicResource PanelLine}" />
+  <Setter Property="BorderThickness" Value="1" />
+  <Setter Property="Template">
+   <Setter.Value>
+    <ControlTemplate TargetType="Button">
+     <Border x:Name="ButtonSurface" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}"
+      BorderThickness="{TemplateBinding BorderThickness}" CornerRadius="6" Padding="{TemplateBinding Padding}">
+      <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" RecognizesAccessKey="True" />
+     </Border>
+     <ControlTemplate.Triggers>
+      <Trigger Property="IsMouseOver" Value="True">
+       <Setter TargetName="ButtonSurface" Property="Background" Value="{DynamicResource PanelHover}" />
+      </Trigger>
+      <Trigger Property="IsPressed" Value="True">
+       <Setter TargetName="ButtonSurface" Property="Background" Value="{DynamicResource PanelPressed}" />
+      </Trigger>
+     </ControlTemplate.Triggers>
+    </ControlTemplate>
+   </Setter.Value>
+  </Setter>
+ </Style>
+
+ <Style x:Key="ChromeButton" TargetType="ButtonBase">
+  <Setter Property="Focusable" Value="False" />
+  <Setter Property="Background" Value="Transparent" />
+  <Setter Property="Foreground" Value="{DynamicResource PanelInk}" />
+  <Setter Property="Template">
+   <Setter.Value>
+    <ControlTemplate TargetType="ButtonBase">
+     <Border x:Name="ChromeSurface" Background="{TemplateBinding Background}" CornerRadius="5">
+      <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" />
+     </Border>
+     <ControlTemplate.Triggers>
+      <Trigger Property="IsMouseOver" Value="True">
+       <Setter TargetName="ChromeSurface" Property="Background" Value="{DynamicResource PanelHover}" />
+      </Trigger>
+      <Trigger Property="IsPressed" Value="True">
+       <Setter TargetName="ChromeSurface" Property="Background" Value="{DynamicResource PanelPressed}" />
+      </Trigger>
+     </ControlTemplate.Triggers>
+    </ControlTemplate>
+   </Setter.Value>
+  </Setter>
+ </Style>
+ <Style x:Key="ChromeClose" TargetType="Button" BasedOn="{StaticResource ChromeButton}">
+  <Style.Triggers>
+   <Trigger Property="IsMouseOver" Value="True">
+    <Setter Property="Foreground" Value="{DynamicResource PanelHighlight}" />
+   </Trigger>
+  </Style.Triggers>
+ </Style>
+
+ <Style x:Key="ChoiceItem" TargetType="ComboBoxItem">
+  <Setter Property="Foreground" Value="{DynamicResource PanelInk}" />
+  <Setter Property="Template">
+   <Setter.Value>
+    <ControlTemplate TargetType="ComboBoxItem">
+     <Border x:Name="ItemSurface" Padding="8,6" Background="Transparent" CornerRadius="4">
+      <ContentPresenter />
+     </Border>
+     <ControlTemplate.Triggers>
+      <Trigger Property="IsSelected" Value="True"><Setter TargetName="ItemSurface" Property="Background" Value="{DynamicResource PanelSelected}" /></Trigger>
+      <Trigger Property="IsHighlighted" Value="True"><Setter TargetName="ItemSurface" Property="Background" Value="{DynamicResource PanelHover}" /></Trigger>
+     </ControlTemplate.Triggers>
+    </ControlTemplate>
+   </Setter.Value>
+  </Setter>
+ </Style>
+
+ <Style x:Key="PanelChoice" TargetType="ComboBox">
+  <Setter Property="Foreground" Value="{DynamicResource PanelInk}" />
+  <Setter Property="FontSize" Value="14" />
+  <Setter Property="FontWeight" Value="SemiBold" />
+  <Setter Property="ItemContainerStyle" Value="{StaticResource ChoiceItem}" />
+  <Setter Property="ItemTemplate">
+   <Setter.Value>
+    <DataTemplate>
+     <TextBlock Text="{Binding Label}" TextTrimming="CharacterEllipsis" ToolTip="{Binding Label}" />
+    </DataTemplate>
+   </Setter.Value>
+  </Setter>
+  <Setter Property="Template">
+   <Setter.Value>
+    <ControlTemplate TargetType="ComboBox">
+     <Grid>
+      <ToggleButton Focusable="False" ClickMode="Press"
+       IsChecked="{Binding IsDropDownOpen, RelativeSource={RelativeSource TemplatedParent}, Mode=TwoWay}">
+       <ToggleButton.Template>
+        <ControlTemplate TargetType="ToggleButton">
+         <Border x:Name="ChoiceSurface" Background="{DynamicResource PanelTile}" BorderBrush="{DynamicResource PanelLine}"
+          BorderThickness="1" CornerRadius="8">
+          <Path Data="M0,0 L4,4 8,0" Stroke="{DynamicResource PanelAccent}" StrokeThickness="1.3"
+           HorizontalAlignment="Right" VerticalAlignment="Center" Margin="0,0,10,0" />
+         </Border>
+         <ControlTemplate.Triggers>
+          <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="ChoiceSurface" Property="BorderBrush" Value="{DynamicResource PanelFocus}" /></Trigger>
+          <Trigger Property="IsChecked" Value="True"><Setter TargetName="ChoiceSurface" Property="Background" Value="{DynamicResource PanelSelected}" /></Trigger>
+         </ControlTemplate.Triggers>
+        </ControlTemplate>
+       </ToggleButton.Template>
+      </ToggleButton>
+      <ContentPresenter Content="{TemplateBinding SelectionBoxItem}" ContentTemplate="{TemplateBinding SelectionBoxItemTemplate}"
+       ContentTemplateSelector="{TemplateBinding ItemTemplateSelector}" IsHitTestVisible="False" VerticalAlignment="Center"
+       Margin="37,0,25,0" />
+      <TextBlock x:Name="ChoicePlaceholder" Text="{TemplateBinding Tag}" Foreground="{DynamicResource PanelMuted}"
+       IsHitTestVisible="False" VerticalAlignment="Center" Margin="37,0,25,0" Visibility="Collapsed" />
+      <Popup x:Name="PART_Popup" IsOpen="{TemplateBinding IsDropDownOpen}" Placement="Bottom"
+       AllowsTransparency="True" Focusable="False">
+       <Border MinWidth="{TemplateBinding ActualWidth}" MaxHeight="{TemplateBinding MaxDropDownHeight}"
+        Background="{DynamicResource PanelPopup}" BorderBrush="{DynamicResource PanelAccent}" BorderThickness="1" CornerRadius="6" Padding="3">
+        <ScrollViewer HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Auto">
+         <ItemsPresenter KeyboardNavigation.DirectionalNavigation="Contained" />
+        </ScrollViewer>
+       </Border>
+      </Popup>
+     </Grid>
+     <ControlTemplate.Triggers>
+      <Trigger Property="SelectedIndex" Value="-1">
+       <Setter TargetName="ChoicePlaceholder" Property="Visibility" Value="Visible" />
+      </Trigger>
+     </ControlTemplate.Triggers>
+    </ControlTemplate>
+   </Setter.Value>
+  </Setter>
+ </Style>
+
+ <Style x:Key="PanelDisclosure" TargetType="Expander">
+  <Setter Property="Foreground" Value="{DynamicResource PanelInk}" />
+  <Setter Property="Background" Value="{DynamicResource PanelTile}" />
+  <Setter Property="BorderBrush" Value="{DynamicResource PanelLine}" />
+  <Setter Property="BorderThickness" Value="1" />
+  <Setter Property="Focusable" Value="False" />
+  <Setter Property="Template">
+   <Setter.Value>
+    <ControlTemplate TargetType="Expander">
+     <Border Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}"
+      BorderThickness="{TemplateBinding BorderThickness}" CornerRadius="8">
+      <DockPanel>
+       <ToggleButton DockPanel.Dock="Top" Content="{TemplateBinding Header}" ContentTemplate="{TemplateBinding HeaderTemplate}"
+        Foreground="{TemplateBinding Foreground}"
+        IsChecked="{Binding IsExpanded, RelativeSource={RelativeSource TemplatedParent}, Mode=TwoWay}">
+        <ToggleButton.Template>
+         <ControlTemplate TargetType="ToggleButton">
+          <Border x:Name="DisclosureSurface" Background="Transparent" CornerRadius="7" MinHeight="29" Padding="10,4">
+           <Grid>
+            <Grid.ColumnDefinitions><ColumnDefinition /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
+            <ContentPresenter VerticalAlignment="Center" RecognizesAccessKey="True" />
+            <Path x:Name="DisclosureArrow" Grid.Column="1" Data="M0,0 L4,4 0,8" Stroke="{DynamicResource PanelAccent}"
+             StrokeThickness="1.35" VerticalAlignment="Center" Margin="9,0,0,0" />
+           </Grid>
+          </Border>
+          <ControlTemplate.Triggers>
+           <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="DisclosureSurface" Property="Background" Value="{DynamicResource PanelHover}" /></Trigger>
+           <Trigger Property="IsChecked" Value="True"><Setter TargetName="DisclosureArrow" Property="Data" Value="M0,0 L4,4 8,0" /></Trigger>
+          </ControlTemplate.Triggers>
+         </ControlTemplate>
+        </ToggleButton.Template>
+       </ToggleButton>
+       <ContentPresenter x:Name="DisclosureContent" Margin="10,3,10,8" Visibility="Collapsed" />
+      </DockPanel>
+     </Border>
+     <ControlTemplate.Triggers>
+      <Trigger Property="IsExpanded" Value="True"><Setter TargetName="DisclosureContent" Property="Visibility" Value="Visible" /></Trigger>
+     </ControlTemplate.Triggers>
+    </ControlTemplate>
+   </Setter.Value>
+  </Setter>
+ </Style>
+
+ <Style x:Key="ForecastChoice" TargetType="RadioButton">
+  <Setter Property="Foreground" Value="{DynamicResource PanelInk}" />
+  <Setter Property="MinHeight" Value="40" />
+  <Setter Property="Template">
+   <Setter.Value>
+    <ControlTemplate TargetType="RadioButton">
+     <Border x:Name="RowSurface" Background="Transparent" BorderBrush="Transparent" BorderThickness="1" CornerRadius="5">
+      <Grid>
+       <Rectangle x:Name="RowRule" Height="1" Fill="{DynamicResource PanelLine}" VerticalAlignment="Bottom" />
+       <Border x:Name="RowAccent" Width="3" HorizontalAlignment="Left" Background="{DynamicResource PanelFocus}"
+        CornerRadius="2" Margin="1,4,0,4" Visibility="Collapsed" />
+       <ContentPresenter x:Name="ForecastContent" VerticalAlignment="Center" Margin="9,3" />
+      </Grid>
+     </Border>
+     <ControlTemplate.Triggers>
+      <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="RowSurface" Property="Background" Value="{DynamicResource PanelHover}" /></Trigger>
+      <Trigger Property="IsChecked" Value="True">
+       <Setter TargetName="RowSurface" Property="Background" Value="{DynamicResource PanelSelected}" />
+       <Setter TargetName="RowSurface" Property="BorderBrush" Value="{DynamicResource PanelFocus}" />
+       <Setter TargetName="RowAccent" Property="Visibility" Value="Visible" />
+       <Setter TargetName="RowRule" Property="Visibility" Value="Collapsed" />
+      </Trigger>
+     </ControlTemplate.Triggers>
+    </ControlTemplate>
+   </Setter.Value>
+  </Setter>
+ </Style>
+
+
+ <Style x:Key="PanelCheck" TargetType="CheckBox">
+  <Setter Property="Foreground" Value="{DynamicResource PanelMuted}" />
+  <Setter Property="FontSize" Value="11" />
+  <Setter Property="Template">
+   <Setter.Value>
+    <ControlTemplate TargetType="CheckBox">
+     <DockPanel Background="Transparent">
+      <Border x:Name="CheckSurface" Width="13" Height="13" BorderBrush="{DynamicResource PanelAccent}"
+       Background="{DynamicResource PanelTile}" BorderThickness="1" CornerRadius="3" Margin="0,0,5,0" VerticalAlignment="Center">
+       <Path x:Name="CheckMark" Data="M0,3 L2.5,5.5 7,0" Stroke="{DynamicResource PanelFocus}" StrokeThickness="1.4"
+        HorizontalAlignment="Center" VerticalAlignment="Center" Visibility="Collapsed" />
+      </Border>
+      <ContentPresenter VerticalAlignment="Center" RecognizesAccessKey="True" />
+     </DockPanel>
+     <ControlTemplate.Triggers>
+      <Trigger Property="IsChecked" Value="True"><Setter TargetName="CheckMark" Property="Visibility" Value="Visible" /></Trigger>
+      <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="CheckSurface" Property="BorderBrush" Value="{DynamicResource PanelFocus}" /></Trigger>
+     </ControlTemplate.Triggers>
+    </ControlTemplate>
+   </Setter.Value>
+  </Setter>
+ </Style>
+
+ <Style x:Key="ClearTrackButton" TargetType="RepeatButton">
+  <Setter Property="Focusable" Value="False" />
+  <Setter Property="Template">
+   <Setter.Value><ControlTemplate TargetType="RepeatButton"><Border Background="Transparent" /></ControlTemplate></Setter.Value>
+  </Setter>
+ </Style>
+ <Style x:Key="PanelThumb" TargetType="Thumb">
+  <Setter Property="Background" Value="{DynamicResource PanelThumbInk}" />
+  <Setter Property="Template">
+   <Setter.Value>
+    <ControlTemplate TargetType="Thumb">
+     <Border x:Name="ThumbSurface" Background="{TemplateBinding Background}" CornerRadius="3" Margin="1" />
+     <ControlTemplate.Triggers>
+      <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="ThumbSurface" Property="Background" Value="{DynamicResource PanelFocus}" /></Trigger>
+      <Trigger Property="IsDragging" Value="True"><Setter TargetName="ThumbSurface" Property="Background" Value="{DynamicResource PanelFocus}" /></Trigger>
+     </ControlTemplate.Triggers>
+    </ControlTemplate>
+   </Setter.Value>
+  </Setter>
+ </Style>
+ <Style x:Key="PanelScrollBar" TargetType="ScrollBar">
+  <Setter Property="Width" Value="9" />
+  <Setter Property="Margin" Value="3,0,0,0" />
+  <Setter Property="Template">
+   <Setter.Value>
+    <ControlTemplate TargetType="ScrollBar">
+     <Border Background="{DynamicResource PanelTrack}" CornerRadius="4">
+      <Track x:Name="PART_Track" Orientation="Vertical" IsDirectionReversed="True">
+       <Track.DecreaseRepeatButton><RepeatButton Command="ScrollBar.PageUpCommand" Style="{StaticResource ClearTrackButton}" /></Track.DecreaseRepeatButton>
+       <Track.Thumb><Thumb Style="{StaticResource PanelThumb}" Background="{DynamicResource PanelThumbInk}" /></Track.Thumb>
+       <Track.IncreaseRepeatButton><RepeatButton Command="ScrollBar.PageDownCommand" Style="{StaticResource ClearTrackButton}" /></Track.IncreaseRepeatButton>
+      </Track>
+     </Border>
+    </ControlTemplate>
+   </Setter.Value>
+  </Setter>
+ </Style>
+ <Style x:Key="PanelSlider" TargetType="Slider">
+  <Setter Property="Template">
+   <Setter.Value>
+    <ControlTemplate TargetType="Slider">
+     <Grid Height="15" Background="Transparent">
+      <Border Height="2" Background="{DynamicResource PanelTrack}" CornerRadius="1" VerticalAlignment="Center" Margin="4,0" />
+      <Track x:Name="PART_Track" IsDirectionReversed="{TemplateBinding IsDirectionReversed}">
+       <Track.DecreaseRepeatButton><RepeatButton Command="Slider.DecreaseLarge" Style="{StaticResource ClearTrackButton}" /></Track.DecreaseRepeatButton>
+       <Track.Thumb><Thumb Width="10" Height="13" Style="{StaticResource PanelThumb}" /></Track.Thumb>
+       <Track.IncreaseRepeatButton><RepeatButton Command="Slider.IncreaseLarge" Style="{StaticResource ClearTrackButton}" /></Track.IncreaseRepeatButton>
+      </Track>
+     </Grid>
+    </ControlTemplate>
+   </Setter.Value>
+  </Setter>
+ </Style>
+
+ <Style TargetType="ToolTip">
+  <Setter Property="Background" Value="{DynamicResource PanelPopup}" />
+  <Setter Property="Foreground" Value="{DynamicResource PanelInk}" />
+  <Setter Property="BorderBrush" Value="{DynamicResource PanelLine}" />
+  <Setter Property="MaxWidth" Value="480" />
+  <Style.Resources>
+   <Style TargetType="TextBlock"><Setter Property="TextWrapping" Value="Wrap" /></Style>
+  </Style.Resources>
+ </Style>
+</ResourceDictionary>

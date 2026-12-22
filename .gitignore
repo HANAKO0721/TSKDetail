@@ -1,0 +1,19 @@
+bin/
+obj/
+.tools/
+artifacts/
+tasks/
+tests/
+build.ps1
+*.user
+
+# 仅纳入编译必需的枚举/效果定义与 README 配图，排除本地研究记录
+docs/*
+!docs/battle-enums-01.03.18.json
+!docs/client-effect-types.json
+!docs/images/
+!docs/images/**
+
+# 仅纳入游戏端安装脚本，排除本地回放、覆盖率与旧版探测工具
+tools/*
+!tools/InstallGameReader.ps1

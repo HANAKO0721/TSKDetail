@@ -1,0 +1,8 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup><Version>1.5.1</Version><TargetFramework>netstandard2.1</TargetFramework></PropertyGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="TSK未卜先知" />
+    <InternalsVisibleTo Include="TSKDetail.Tests" />
+    <InternalsVisibleTo Include="OverlayPreview" />
+  </ItemGroup>
+</Project>

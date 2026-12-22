@@ -100,7 +100,7 @@
 
 ### 发布包目录结构
 
-从 [Releases](https://github.com/HANAKO0721/TSKDetail/releases) 下载 `TSKDetail v0.1.1.zip` 并解压后，目录结构如下：
+从 [Releases](https://github.com/HANAKO0721/TSKDetail/releases) 下载 [TSKDetail.v0.1.1.zip](https://github.com/HANAKO0721/TSKDetail/releases/download/v0.1.1/TSKDetail.v0.1.1.zip) 并解压后，目录结构如下：
 
 ```text
 TSK未卜先知/

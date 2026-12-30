@@ -5,6 +5,17 @@ namespace TSKDetail.Core;
 public sealed class BattleSnapshot
 {
     internal BattleSnapshot Fork() => (BattleSnapshot)MemberwiseClone();
+
+    internal BattleSnapshot ForAction(IReadOnlyList<int> order, int target)
+    {
+        var command = Fork();
+        command.Scene = 9;
+        command.AttackTeam = 0;
+        command.Action = null;
+        command.ManagedAttack = null;
+        command.Command = new CommandSnapshot { ArrivalLanes = order, LeaderLane = order[0], TargetLane = target };
+        return command;
+    }
     // Set only on a preview branch, never on a captured observation.
     internal bool? SimulatedRushBonus { get; set; }
     // Preview only. -1 means no critical, 0 the normal, 1..N an EX group.
@@ -193,6 +204,7 @@ public sealed class TeamSnapshot
     public bool? HasFlameWorld { get; set; }
     public EffectSnapshot? FlameWorld { get; set; }
     public int? FlameWorldInsideCount { get; set; }
+    public SumizomeSnapshot? Sumizome { get; set; }
     public WeakHpSnapshot? WeakHpState { get; set; }
     public WeakGaugeSnapshot? WeakGauge { get; set; }
     // Observed phase inputs and raw pre-break flag, independent of resolved HP rules.
@@ -210,6 +222,18 @@ public sealed class ElementalBrandProgressSnapshot
     public IReadOnlyList<int> Fragments { get; set; } = Array.Empty<int>();
     public IReadOnlyList<int> OwnerLanes { get; set; } = Array.Empty<int>();
 }
+// Getters are read together on the game thread. They describe this particular
+// Note, before any projected effects, charge changes or future RUSH increments.
+public sealed class ObservedPanelSnapshot
+{
+    public int BaseAttack { get; set; }
+    public int Attack { get; set; }
+    public int Critical { get; set; }
+    public float CriticalMultiplier { get; set; }
+    public int Rush { get; set; }
+    public int Weight { get; set; }
+}
+
 public sealed class ActorSnapshot
 {
     public int Lane { get; set; }
@@ -232,7 +256,14 @@ public sealed class ActorSnapshot
     public TenkeiSnapshot? TenkeiState { get; set; }
     public DelusionSnapshot? Delusion { get; set; }
     public CravingSnapshot? Craving { get; set; }
+    public HolyBellSnapshot? HolyBell { get; set; }
+    public int? Renki { get; set; }
+    public int RenkiMaximum { get; set; }
+    public int? SumiLevel { get; set; }
+    public int SumiMaximum { get; set; }
+    public int[]? LastSumiFronts { get; set; }
     public ReincarnationSnapshot? Reincarnation { get; set; }
+    public IReadOnlyList<PresentNoteSnapshot>? PresentNotes { get; set; }
     public int? NoteBattleMode { get; set; }
     public int ForceStunSource { get; set; }
     public ManagedNoteReference? ForceStunAttacker { get; set; }
@@ -240,6 +271,7 @@ public sealed class ActorSnapshot
     public int? ExplosionLevel { get; set; }
     public int ExplosionMax { get; set; }
     public bool ExCritical { get; set; }
+    public ObservedPanelSnapshot? ObservedPanel { get; set; }
     public int StarPowerMask { get; set; }
     public int KnockBack { get; set; }
     public int ExKnockBack { get; set; }
@@ -267,6 +299,7 @@ public sealed class ActorSnapshot
     internal ActorSnapshot WithActiveEffects(IReadOnlyList<EffectSnapshot> effects, AttributeSnapshot? attribute)
     {
         var copy = (ActorSnapshot)MemberwiseClone();
+        copy.ObservedPanel = null;
         copy.ActiveEffects = effects;
         copy.AttributeState = attribute;
         return copy;
@@ -313,6 +346,7 @@ public sealed class SisterGaugeIncreaseRule
     public int ConditionValue { get; set; }
     public int Minimum { get; set; }
     public int MaximumExclusive { get; set; }
+    public int MaximumGain() => Math.Max(Minimum, MaximumExclusive - 1);
 }
 
 // Values supplied by the client to battle, before Note-derived effects.
@@ -567,6 +601,34 @@ public sealed class CravingSnapshot
     public int Maximum { get; set; }
     public int RushInterval { get; set; }
     public int RushAccumulated { get; set; }
+}
+
+public sealed class SumizomeSnapshot
+{
+    public int CasterLane { get; set; }
+    public int CasterUnitId { get; set; }
+    public int InitialFront { get; set; }
+    public int StunRatePerLevel { get; set; }
+    public int Level { get; set; }
+    public int[] Lanes { get; set; } = Array.Empty<int>();
+    public int[] Fronts { get; set; } = Array.Empty<int>();
+}
+
+public sealed class HolyBellSnapshot
+{
+    public bool Enabled { get; set; }
+    public int Level { get; set; }
+    public int Maximum { get; set; }
+}
+
+public sealed class PresentNoteSnapshot
+{
+    public int Id { get; set; }
+    public int Position { get; set; }
+    public int CasterLane { get; set; }
+    public int CasterUnitId { get; set; }
+    public bool IsReserved { get; set; }
+    public EffectSnapshot? Effect { get; set; }
 }
 
 public sealed class TenkeiSnapshot

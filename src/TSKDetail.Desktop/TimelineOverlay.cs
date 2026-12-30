@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Windows;
 using System.Windows.Controls;
@@ -17,6 +18,7 @@ internal sealed class TimelineOverlay : Window
     private readonly int processId;
     private readonly GameReaderConnection feed;
     private nint game;
+    private long nextResolveMs;
     private readonly nint overlay;
     private TimelineFrame? last;
     private (int Left, int Top, int Width, int Height, double Dpi) bounds;
@@ -29,6 +31,7 @@ internal sealed class TimelineOverlay : Window
     {
         processId = pid;
         feed = connection;
+        game = ResolveMainWindow(pid);
         WindowStyle = WindowStyle.None;
         AllowsTransparency = true;
         Background = Brushes.Transparent;
@@ -56,6 +59,15 @@ internal sealed class TimelineOverlay : Window
         nint top = GetForegroundWindow();
         GetWindowThreadProcessId(top, out uint pid);
         if (pid == processId) game = top;
+        else if ((game == 0 || !IsWindow(game)) && pid == Environment.ProcessId)
+        {
+            long now = Environment.TickCount64;
+            if (now >= nextResolveMs)
+            {
+                nextResolveMs = now + 1000;
+                game = ResolveMainWindow(processId);
+            }
+        }
         if (data is null || data.Notes.Length == 0 || feed.Latest?.Battle is not { } battle ||
             data.BattleInstance != battle.BattleInstance || data.Wave != battle.Wave ||
             (pid != processId && pid != Environment.ProcessId) || game == 0 || IsIconic(game) ||
@@ -121,10 +133,24 @@ internal sealed class TimelineOverlay : Window
         }
     }
 
+    private static nint ResolveMainWindow(int pid)
+    {
+        try
+        {
+            using var process = Process.GetProcessById(pid);
+            return process.MainWindowHandle;
+        }
+        catch (Exception error) when (error is ArgumentException or InvalidOperationException or System.ComponentModel.Win32Exception)
+        {
+            return 0;
+        }
+    }
+
     [StructLayout(LayoutKind.Sequential)] private struct XY { public int X, Y; }
     [StructLayout(LayoutKind.Sequential)] private struct ClientRect { public XY Origin; public int Right, Bottom; }
     [DllImport("user32.dll")] private static extern nint GetForegroundWindow();
     [DllImport("user32.dll")] private static extern uint GetWindowThreadProcessId(nint window, out uint process);
+    [DllImport("user32.dll")][return: MarshalAs(UnmanagedType.Bool)] private static extern bool IsWindow(nint window);
     [DllImport("user32.dll")] private static extern bool IsIconic(nint window);
     [DllImport("user32.dll")] private static extern bool GetClientRect(nint window, out ClientRect rect);
     [DllImport("user32.dll")] private static extern bool ClientToScreen(nint window, ref XY point);

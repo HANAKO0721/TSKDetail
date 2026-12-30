@@ -10,11 +10,11 @@ public sealed partial class ClientActionPrediction
         int lastHit = Array.FindLastIndex(effects, effect => effect.Type is >= 100 and < 200);
         // An EX transfer after the final damage packet cannot alter its amount.
         int count = lastHit < 0 ? effects.Length : lastHit + 1;
-        return count > 0 && effects.Take(count).All(effect => effect.Type switch
+        return (count > 0 || skill.Effects.Any(e => e.Type == 761)) && effects.Take(count).All(effect => effect.Type switch
         {
             702 or 712 or 726 or 730 or 745 => false,
-            100 or 101 or 102 or 108 or 112 or 120 or 405 => true,
-            319 or 400 or 414 or 417 or 443 or 701 or 737 or 738 or 755 or 30011 or 30044 or 30053 => true,
+            100 or 101 or 102 or 108 or 112 or 119 or 120 or 122 or 123 or 405 => true,
+            319 or 400 or 414 or 417 or 443 or 701 or 737 or 738 or 755 or 30007 or 30009 or 30011 or 30018 or 30044 or 30053 => true,
             309 or 321 or 330 or 341 or 352 or 360 or 363 or 364 or 366 or 370 or 373 or 394 or 402 or 427 or 434 or 435
                 or 30013 or 30017 or 30034 or 30035 or 30050 or 30057 or 30059 => true,
             _ => ClientDamageCorrections.IsVulnerabilityRate(effect.Type) || IsSupportOrDeferredEffect(effect, skill.Effects.Count)
@@ -28,8 +28,8 @@ public sealed partial class ClientActionPrediction
             // These definitions change stats, position, HP recovery, or gauges.
             200 or 201 or 203 or 300 or 301 or 302 or 303 or 304 or 308 or 309 or 310 or 318 or 320 or 321 or 325 or 326 or 331 or 335 or 337 or 338 or 339
                 or 340 or 345 or 354 or 355 or 357 or 358 or 362 or 365 or 367 or 374 or 376 or 380 or 381 or 382 or 391 or 402 or 403
-                or 404 or 410 or 428 or 447 or >= 600 and <= 614 or 700 or 702 or 705 or 706 or 716 or 717 or 719 or 726 or 746 or 750 or 754
-                or 30000 or 30010 or 30014 or 30022 or 30037 or 30038 or 30040 or 30041 or 30042 or 30060 or 30062 or 30064 or 30065 or 760 => true,
+                or 404 or 410 or 428 or 447 or 449 or >= 600 and <= 614 or 700 or 702 or 705 or 706 or 716 or 717 or 719 or 726 or 746 or 750 or 754
+                or 30000 or 30010 or 30014 or 30022 or 30037 or 30038 or 30040 or 30041 or 30042 or 30060 or 30062 or 30064 or 30065 or 760 or 761 or 762 or 763 or 764 or 765 or 766 or 767 or 6001 => true,
             704 => IsBarrierRelease(effect),
             500 or 501 or 502 or 503 or 504 or 507 or 508 => IsTimedStatus(effect),
             703 or 707 or 709 => effect.Values.Length >= 5 && effect.Values[3] > 0 && effect.Values[3] <= effectCount,
@@ -41,8 +41,8 @@ public sealed partial class ClientActionPrediction
             400 => effect is { Target: 2, Apply: 0, ApplyRate: 0, TimeType: 0, Time: > 0 },
             202 => effect.Target is 2 or 21, // The selected Notes warp on the timeline.
             712 or 730 or 745 => effect.Target == 2, // These branches debit and return EX gauge.
-            // GetSkillCost reads these definitions. Execute has no effect for these three types.
-            724 or 741 or 748 => effect is { Target: 1, Apply: 0, ApplyRate: 0 },
+            // GetSkillCost reads these definitions. Execute has no effect for these types.
+            724 or 731 or 741 or 748 => effect is { Target: 1, Apply: 0, ApplyRate: 0 },
             _ => false
         };
     }

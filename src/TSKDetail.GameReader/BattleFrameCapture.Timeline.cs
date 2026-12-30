@@ -14,29 +14,36 @@ internal sealed partial class BattleFrameCapture
     private readonly Dictionary<int, byte[]> portraits = new();
     private readonly Dictionary<int, nint> textures = new();
     private bool newPortrait;
-    private readonly record struct ActionStamp(int Wave, int Scene, int Turn, int Team, bool Selection, int Leader,
-        int Target, int Arrivals, bool UsingEx, int Slot, int Order, int? Actor, int? Buttons, int? PlayerPackets,
-        int? EnemyPackets, long PlayerHp, long EnemyHp, long PlayerShield, long EnemyShield, int PlayerEx,
-        int EnemyEx, int Rush, int EnemyRush, int Defeats, long? Weak);
+    private readonly record struct ActionStamp(long Battle, int Wave, int Scene, int Turn, int Team, int Command,
+        bool Selection, int Leader, int Target, int Arrivals, bool UsingEx, int Slot, bool CanSkill, int Order,
+        int? Actor, int? Victim, int? PickerLane, int? Buttons, int? PlayerPackets, int? EnemyPackets,
+        long PlayerHp, long EnemyHp, long PlayerShield, long EnemyShield, int PlayerEx, int EnemyEx,
+        int PlayerStun, int EnemyStun, int Rush, int EnemyRush, int Defeats, long? Weak,
+        bool? Warning, bool? PreBreak, bool? Broken);
 
     private ActionStamp lastAction;
 
-    private static ActionStamp ObserveAction(TSKBattleMain main)
+    private ActionStamp ObserveAction(TSKBattleMain main)
     {
         var attack = main.battleAttack;
         var ally = main.playerTeam;
         var enemy = main.enemyTeam;
         var command = main.commandSelect;
         int scene = (int)main.scene;
-        var selection = scene is 10 or 11 ? ReadSelection(attack) : default;
+        bool acting = scene is 10 or 11;
+        var selection = acting && (int)main.attackTeam == 0 ? ReadSelection(attack) : default;
         var queue = attack.attackerList;
-        return new ActionStamp(main.nowWave, scene, main.turnCount, (int)main.attackTeam, command.isSelect,
+        var victim = acting ? attack.targetNote : null;
+        var weak = enemy.WeakGauge;
+        return new ActionStamp(battleInstance, main.nowWave, scene, main.turnCount, (int)main.attackTeam,
+            (int)command.nowCommandType, command.isSelect,
             command.SelectLeaderIndex, command.SelectTargetIndex, main.arrivePlayerNoteList?._version ?? 0,
-            attack.useExSkill, attack.useExSkillIndex, queue?._version ?? 0,
-            queue is { Count: > 0 } ? queue[0]?.LaneId : null, selection.Slots,
+            attack.useExSkill, attack.useExSkillIndex, attack.canSkill, queue?._version ?? 0,
+            queue is { Count: > 0 } ? queue[0]?.LaneId : null, victim ? victim!.LaneId : null, selection.Lane, selection.Slots,
             ally.addDamage?._version, enemy.addDamage?._version, ally.HP, enemy.HP,
             ally.BarrierSkill?.Value ?? 0, enemy.BarrierSkill?.Value ?? 0, ally.SkillGauge, enemy.SkillGauge,
-            attack.PlayerRushCount, attack.EnemyRushCount, enemy.DefeatCount, enemy.WeakGauge?.WeakGaugeValue);
+            ally.StunGauge, enemy.StunGauge, attack.PlayerRushCount, attack.EnemyRushCount, enemy.DefeatCount,
+            weak?.WeakGaugeValue, weak?.isWarning, weak?.isPreBreak, weak?.isBreak);
     }
 
     internal bool HasActionChange()

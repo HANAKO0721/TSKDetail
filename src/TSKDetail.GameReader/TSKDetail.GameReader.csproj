@@ -1,6 +1,6 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
-    <Version>1.5.1</Version>
+    <Version>1.5.3</Version>
     <TargetFramework>net6.0</TargetFramework>
     <AssemblyName>TSKDetail.GameReader</AssemblyName>
     <RootNamespace>TSKDetail.GameReader</RootNamespace>
@@ -10,7 +10,7 @@
     <GameInterop>$(GamePath)\BepInEx\interop</GameInterop>
   </PropertyGroup>
   <ItemGroup>
-    <EmbeddedResource Include="../../docs/battle-enums-01.03.18.json" LogicalName="TSKDetail.BattleEnums.json" />
+    <EmbeddedResource Include="../../docs/battle-enums-01.03.20.json" LogicalName="TSKDetail.BattleEnums.json" />
     <ProjectReference Include="../TSKDetail.Core/TSKDetail.Core.csproj" />
     <Reference Include="BepInEx.Core" HintPath="$(BepInExCore)\BepInEx.Core.dll" Private="false" />
     <Reference Include="BepInEx.Unity.IL2CPP" HintPath="$(BepInExCore)\BepInEx.Unity.IL2CPP.dll" Private="false" />

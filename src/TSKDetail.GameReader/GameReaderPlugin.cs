@@ -8,7 +8,7 @@ namespace TSKDetail.GameReader;
 [BepInPlugin("TSKDetail.GameReader", "TSKDetail Game Reader", GameReaderPlugin.PluginVersion)]
 public sealed class GameReaderPlugin : BasePlugin
 {
-    internal const string PluginVersion = "1.5.1";
+    internal const string PluginVersion = "1.5.3";
 
     private GameReaderBehaviour? behaviour;
 
@@ -72,7 +72,14 @@ public sealed class GameReaderBehaviour : MonoBehaviour
 
         int connection = writer.Connection;
         if (connection == 0)
+        {
+            try { capture.ObserveIdle(); }
+            catch (Exception error) when (error is MissingReferenceException or Il2CppInterop.Runtime.Il2CppException)
+            {
+                Debug.LogWarning($"TSKDetail 编成界面已切换，等待下一次读取 ({error.GetType().Name})");
+            }
             return;
+        }
 
         float now = Time.unscaledTime;
         bool refresh = connection != lastConnection || missed;

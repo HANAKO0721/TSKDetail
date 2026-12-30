@@ -113,7 +113,7 @@ public sealed partial class ClientActionPrediction
     }
 
     internal static bool CanBoundDirectExRush(BattleSnapshot battle, SkillEffectDefinition effect) =>
-        effect.Type is 100 or 101 || effect is { Type: 102, Target: 2 } || battle.BattleMode == 1 && effect is
+        effect.Type is 100 or 101 or 123 || effect is { Type: 102, Target: 2 } || battle.BattleMode == 1 && effect is
             { Type: 112, Target: 4, Apply: 0, ApplyRate: 0, TimeType: 0, Time: -1, Values.Length: >= 4 }
             or { Type: 108, Target: 2, Apply: 0, ApplyRate: 0, TimeType: 0, Time: 0 or -1, Values.Length: >= 3 }
             or { Type: 120, Target: 4 or 45, Apply: 0, ApplyRate: 0, TimeType: 0, Time: -1, Values.Length: >= 5 };

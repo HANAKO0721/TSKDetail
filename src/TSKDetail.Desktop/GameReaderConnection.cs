@@ -33,32 +33,53 @@ internal sealed class GameReaderConnection
     private LiveBattleFrame? current;
     private ComputedBattleView? view;
 
-    // Only rendering is coalesced. A final target selection and the start of its action
-    // can both arrive between two refreshes, as can a return to the menu.
-    internal (LiveBattleFrame? Frame, ComputedBattleView? View) ReadView(OverlaySelection selection)
+    // Only rendering is coalesced. Intermediate queued frames advance lightweight session state,
+    // while full forecast computation runs only on the latest frame using the freshest selection.
+    internal (LiveBattleFrame? Frame, ComputedBattleView? View) ReadView(OverlaySelection selection) =>
+        ReadView(() => selection);
+
+    internal (LiveBattleFrame? Frame, ComputedBattleView? View) ReadView(Func<OverlaySelection> getSelection)
     {
-        while (pending.TryDequeue(out var frame))
+        LiveBattleFrame? buffered = null;
+        bool hasNew = false;
+        // A burst ends at the reader's current watermark. New packets belong to
+        // the next draw, otherwise incoming frames can keep input waiting forever.
+        int available = pending.Count;
+        while (available-- > 0 && pending.TryDequeue(out var frame))
         {
-            current = frame;
-            if (frame?.Battle is { } battle)
-                view = session.Observe(battle, selection);
+            if (hasNew)
+            {
+                if (buffered?.Battle is { } intermediate)
+                    session.AdvanceOnly(intermediate);
+                else
+                    session.Clear();
+            }
+            buffered = frame;
+            hasNew = true;
+        }
+        if (hasNew)
+        {
+            current = buffered;
+            if (buffered?.Battle is { } battle)
+                view = session.Observe(battle, getSelection());
             else
             {
                 session.Clear();
                 view = null;
             }
         }
+        var selection = getSelection();
         if (view is not null && view.SelectionRevision != selection.Revision)
             view = session.Observe(view.Snapshot, selection);
         return (current, view);
     }
 
-    private void Publish(LiveBattleFrame? frame)
+    private void Publish(LiveBattleFrame? frame, bool clearPortraits = true)
     {
         if (frame?.Battle is null)
         {
             Volatile.Write(ref timeline, null);
-            Volatile.Write(ref portraits, null);
+            if (clearPortraits) Volatile.Write(ref portraits, null);
         }
         pending.Enqueue(frame);
         Volatile.Write(ref latest, frame);
@@ -99,7 +120,7 @@ internal sealed class GameReaderConnection
                         Volatile.Write(ref timeline, rejection is null ? positions : null);
                         continue;
                     }
-                    if (frame.Interrupted) Publish(null);
+                    if (frame.Interrupted) Publish(null, clearPortraits: false);
                     currentTarget?.Dispose();
                     currentTarget = null;
                     trace?.Observe(frame, rejection);
@@ -123,7 +144,7 @@ internal sealed class GameReaderConnection
                     if (frame.Battle == null && !string.IsNullOrEmpty(frame.Issue)) history?.Clear("UnavailableFrame", frame.Issue);
                     else if (frame.Battle is null) history?.Clear("NoBattleFrame");
                     if (frame.Battle is null && string.IsNullOrEmpty(frame.Issue)) LeaveSampleBattle();
-                    Publish(frame);
+                    Publish(frame, clearPortraits: frame.Battle is null && string.IsNullOrEmpty(frame.Issue));
                 }
             }
             catch (TimeoutException) { }

@@ -15,6 +15,14 @@ internal sealed partial class BattleFrameCapture
     private (int Round, int Total, bool Challenge, float CurrentHp, float MaxHp)? selection;
     private float nextFormationCheck;
 
+    internal void ObserveIdle()
+    {
+        float now = UnityEngine.Time.unscaledTime;
+        if (now < nextFormationCheck) return;
+        ObserveFormation(TKS.SceneManagement.SceneController.CurrentPresenter);
+        if (nextFormationCheck <= now) nextFormationCheck = now + 0.5f;
+    }
+
     // TeamTopPresenter transfers the current round to the battle. MaxRound and
     // IsChallengeStage stay on the formation screen. Read the game's existing
     // round label and slider, without issuing stage requests or starting a run.
@@ -31,7 +39,7 @@ internal sealed partial class BattleFrameCapture
         var match = Regex.Match(label, @"(\d+)\s*/\s*(\d+)");
         if (!match.Success || !int.TryParse(match.Groups[1].Value, out int round) ||
             !int.TryParse(match.Groups[2].Value, out int total) || round <= 0 || total < round) return;
-        var hp = formation.hpGauge;
+        if (formation.hpGauge is not { } hp || !hp || !formation.challengePhaseIcon) return;
         selection = (round, total, formation.challengePhaseIcon.activeSelf, hp.value, hp.maxValue);
     }
 

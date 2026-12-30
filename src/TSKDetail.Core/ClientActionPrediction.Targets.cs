@@ -11,7 +11,7 @@ public sealed partial class ClientActionPrediction
             _ => (int?)null
         });
 
-    private static int? ResolveSubAttribute(IReadOnlyList<ActorSnapshot> party, ActorSnapshot caster, int[] values)
+    internal static int? ResolveSubAttribute(IReadOnlyList<ActorSnapshot> party, ActorSnapshot caster, int[] values)
         => values[1] switch
         {
             0 => values[0],
@@ -57,7 +57,8 @@ public sealed partial class ClientActionPrediction
             47 when effect.TargetValues.Length >= 2 => ClientAttributeFormula.MatchesActorAttribute(actor, effect.TargetValues[0], effect.TargetValues[1] == 1),
             48 when effect.TargetValues.Length >= 1 => MatchesRace(actor, effect.TargetValues[0]),
             50 when effect.TargetValues.Length >= 2 => MatchesAttributeOrRaceMask(actor, effect.TargetValues[0], effect.TargetValues[1]),
-            53 when effect.TargetValues.Length >= 1 && actor.Unit.AttackKind > 0 => actor.Unit.AttackKind == effect.TargetValues[0],
+            53 when effect.TargetValues.Length >= 1 && ((actor.StarPowerMask & 4) != 0 || actor.Unit.AttackKind > 0)
+                => ClientFieldEffects.MatchesAttackKind(actor, effect.TargetValues[0]),
             54 when effect.TargetValues.Length >= 1 => MatchesAffiliation(actor, effect.TargetValues[0]),
             55 when effect.TargetValues.Length >= 1 => skillEffects.Any(active => active.Type == effect.TargetValues[0]),
             // FindLast scans the team in formation order, independently of timeline position.
@@ -66,11 +67,10 @@ public sealed partial class ClientActionPrediction
             60 when effect.TargetValues.Length >= 2 => MatchesAttributeMask(actor, effect.TargetValues[0])
                 | MatchesAffiliationMask(actor, effect.TargetValues[1] & 255),
             65 when effect.TargetValues.Length >= 2 => MatchesRaceOrAffiliation(actor, effect.TargetValues[0], effect.TargetValues[1]),
-            66 when effect.TargetValues.Length >= 2 => (actor.Unit.AttackKind is >= 1 and <= 3
-                && (effect.TargetValues[0] & (1 << (actor.Unit.AttackKind - 1))) != 0)
+            66 when effect.TargetValues.Length >= 2 => ClientFieldEffects.MatchesAttackKindMask(actor, effect.TargetValues[0])
                 | MatchesAffiliationMask(actor, effect.TargetValues[1] & 255),
             67 when effect.TargetValues.Length >= 2 => MatchesAttributeMask(actor, effect.TargetValues[0])
-                | (actor.Unit.AttackKind is >= 1 and <= 3 && (effect.TargetValues[1] & (1 << (actor.Unit.AttackKind - 1))) != 0),
+                | ClientFieldEffects.MatchesAttackKindMask(actor, effect.TargetValues[1]),
             _ => null
         };
 
@@ -102,6 +102,8 @@ public sealed partial class ClientActionPrediction
             return actor.Reincarnation is { } reincarnation ? reincarnation.Level >= effect.ApplyValues[0] : null;
         if (effect.Apply == 96 && effect.ApplyValues.Length > 0)
             return actor.Delusion is { } state ? state.Level >= effect.ApplyValues[0] : null;
+        if (effect.Apply == 99 && effect.ApplyValues.Length > 0)
+            return actor.HolyBell is { } bell ? bell.Enabled && bell.Level >= effect.ApplyValues[0] : null;
         if (effect.Apply == 74 && effect.ApplyValues.Length > 0)
             return actor.MochiCount >= effect.ApplyValues[0];
         if (effect.Apply == 37 && effect.ApplyValues.Length >= 2 && effect.ApplyValues[0] is >= 1 and <= 3)
@@ -143,7 +145,8 @@ public sealed partial class ClientActionPrediction
         for (int kind = 1; kind <= 3; kind++)
         {
             if ((mask & (1 << (kind - 1))) != 0)
-                matches &= HasMatchingNotes(players, minimum, ally => ally.Unit.AttackKind > 0 ? ally.Unit.AttackKind == kind : null);
+                matches &= HasMatchingNotes(players, minimum, ally => (ally.StarPowerMask & 4) != 0 ? true
+                    : ally.Unit.AttackKind > 0 ? ally.Unit.AttackKind == kind : null);
         }
         return matches;
     }
@@ -191,7 +194,13 @@ public sealed partial class ClientActionPrediction
     {
         return new EffectSnapshot
         {
+            Id = effect.Id,
             Type = effect.Type,
+            Target = effect.Target,
+            TargetValues = effect.TargetValues,
+            Apply = effect.Apply,
+            ApplyRate = effect.ApplyRate,
+            ApplyValues = effect.ApplyValues,
             SkillEffectValue = resolvedValue,
             Values = effect.Values,
             TimeType = effect.TimeType,

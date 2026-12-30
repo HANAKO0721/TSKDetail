@@ -34,7 +34,7 @@ internal static class BattlePresentation
         var ct = ClientStatFormula.CalculateActionCtRange(actor, fraction, stats.CtAdjustment, stats.CtLimit,
             actor.IsNoteTutorial, battle.PlayerTeam, arrivals);
         int? exGain = ClientAdditionalStats.CalculateEffectiveExGain(actor, fraction);
-        int? weight = ClientAdditionalStats.CalculateWeight(actor, fraction, battle.PlayerTeam.RaceMembers, out _);
+        int? weight = actor.ObservedPanel?.Weight ?? ClientAdditionalStats.CalculateWeight(actor, fraction, battle.PlayerTeam.RaceMembers, out _);
         if (hasUnlistedEffect) issue = "含未收录效果（面板按已知效果计算）";
         return new PanelValues(stats.BaseAttack, attack, critical, criticalMultiplier, ct?.Minimum, ct?.Maximum, exGain, weight);
     }
@@ -45,7 +45,8 @@ internal static class BattlePresentation
         if (battle.IsTutorialPlay) { issue = "教学战斗使用独立伤害规则"; return null; }
         if (BattleRuleChange.Issue(battle, actor, target, null, false) is { } changed) { issue = changed; return null; }
         if (panel is null) { issue = "当前有效面板尚未完整取得"; return null; }
-        if (!ClientDamageCorrections.TryPrepare(battle, actor, target, 1, true, EffectCatalog.Names, out var corrections, out issue)) return null;
+        if (!ClientDamageCorrections.TryPrepare(battle, actor, target, 1, true, EffectCatalog.Names, out var corrections,
+                out issue, unisonMembers: ClientDamageCorrections.CommandMembers(battle, actor))) return null;
         if (!ClientSisterTriggers.TryProjectNormalCriticalBuffs(battle, panel.Critical, out var criticalBuffs, out _, out issue))
             return null;
         if (actor.ActiveEffects.Any(effect => effect.Type == 502)) { issue = "恐慌状态的行动尚待核对"; return null; }
@@ -72,7 +73,7 @@ internal static class BattlePresentation
     private static NormalDamageView PredictNormalHit(BattleSnapshot battle, ActorSnapshot actor, ActorSnapshot target,
         ClientDamageInput input, int attackOnCritical, ClientDamageCorrections corrections)
     {
-        const int lastRoll = 100;
+        const int lastRoll = ClientDamageFormula.MaxFluctuationRoll;
         const int rollCount = lastRoll + 1;
         string outcomeIssue = "", weakGaugeIssue = "";
         var criticalInput = new ClientDamageInput(attackOnCritical, input.CriticalRate, input.BattleRateFraction,
@@ -122,6 +123,8 @@ internal static class BattlePresentation
             ClientBarrierCounterProjection? barrierCounter = null;
             string? counterIssue = null;
             bool blockedByBarrier = false, blockedByWeakGauge = false;
+            long? lastDamage = null;
+            ClientHitOutcome outcome = default;
             for (int roll = 0; roll <= lastRoll; roll++)
             {
                 long incomingDamage = corrections.Apply(ClientDamageFormula.CalculateRawHit(branchInput, roll, isCritical), isCritical);
@@ -129,9 +132,13 @@ internal static class BattlePresentation
                 maxIncoming = Math.Max(maxIncoming, incomingDamage);
                 incomingSum += incomingDamage;
 
-                if (outcomeIssue.Length != 0 || !ClientHitOutcome.TryResolveNormalHit(battle, actor, target, incomingDamage, true,
-                        out ClientHitOutcome outcome, out outcomeIssue))
-                    continue;
+                if (outcomeIssue.Length != 0) continue;
+                if (incomingDamage != lastDamage)
+                {
+                    if (!ClientHitOutcome.TryResolveNormalHit(battle, actor, target, incomingDamage, true, out outcome, out outcomeIssue))
+                        continue;
+                    lastDamage = incomingDamage;
+                }
                 minHpDamage = Math.Min(minHpDamage, outcome.TargetHpDamage);
                 maxHpDamage = Math.Max(maxHpDamage, outcome.TargetHpDamage);
                 hpDamageSum += outcome.TargetHpDamage;

@@ -11,7 +11,6 @@ internal sealed partial class BattleFrameCapture
     private TSKBattleManager? manager;
     private TKS.Network.Domain.BattleStartResultEntity? lastBattleData;
     private long battleInstance;
-    private CommandStamp? lastCommand;
 
     internal BattleSnapshot? Read(string clientVersion, DateTimeOffset capturedAt, bool force, out bool unchanged, out string? issue)
     {
@@ -24,11 +23,7 @@ internal sealed partial class BattleFrameCapture
             !Il2CppSystem.Object.ReferenceEquals(prior, elements))
         {
             manager = null;
-            lastBattleData = null;
-            lastRoster = null;
-            stage = null;
-            lastCommand = null;
-            resultPublished = false;
+            LeaveBattle();
             if (elements is null)
             {
                 ObserveFormation(presenter);
@@ -45,7 +40,11 @@ internal sealed partial class BattleFrameCapture
             unchanged = lastRoster != null && !manager.isRetire && manager.scene is
                 TSKBattleManager.BattleScene.Finish or TSKBattleManager.BattleScene.Fade or
                 TSKBattleManager.BattleScene.EndConnect or TSKBattleManager.BattleScene.EndConnectWait;
-            lastCommand = null;
+            if (manager.scene is TSKBattleManager.BattleScene.Retire or TSKBattleManager.BattleScene.Rematch
+                or TSKBattleManager.BattleScene.ReStart or TSKBattleManager.BattleScene.ReStartWait)
+                LeaveBattle();
+            else
+                lastAction = default;
             return null;
         }
 
@@ -65,7 +64,8 @@ internal sealed partial class BattleFrameCapture
         if (scene is 0 or 1 or 2 or 26 or 28 or 31)
         {
             unchanged = scene == 28 && !manager.isRetire && lastRoster != null;
-            lastCommand = null;
+            if (scene is 26 or 31) LeaveBattle();
+            else lastAction = default;
             return null;
         }
         if (mode is < 1 or > 7)
@@ -93,16 +93,12 @@ internal sealed partial class BattleFrameCapture
         int leader = command.SelectLeaderIndex, target = command.SelectTargetIndex;
         int attackTeam = (int)main.attackTeam;
         active = main;
-        var commandStamp = new CommandStamp(battleInstance, scene, wave, turn, attackTeam, leader, target, main.arrivePlayerNoteList?._version ?? 0,
-            command.isSelect, (int)command.nowCommandType, playerTeam.HP, enemyTeam.HP, playerTeam.SkillGauge,
-            enemyTeam.SkillGauge, playerTeam.StunGauge, enemyTeam.StunGauge, attack.PlayerRushCount, attack.EnemyRushCount,
-            enemyTeam.WeakGauge?.WeakGaugeValue, enemyTeam.WeakGauge?.isWarning, enemyTeam.WeakGauge?.isBreak);
-        if (!force && scene == 9 && lastCommand == commandStamp && capturedAt < refreshCommand)
+        var action = ObserveAction(main);
+        if (!force && scene == 9 && action == lastAction && capturedAt < refreshCommand)
         {
             unchanged = true;
             return null;
         }
-        var selection = attackTeam == 0 && scene is 10 or 11 ? ReadSelection(attack) : default;
         var snapshot = new BattleSnapshot
         {
             CapturedAt = capturedAt,
@@ -127,8 +123,8 @@ internal sealed partial class BattleFrameCapture
             ManagedAttack = new ManagedAttackSnapshot
             {
                 CanSkill = attack.canSkill,
-                SelectionLane = selection.Lane,
-                VisibleSlots = selection.Slots,
+                SelectionLane = action.PickerLane,
+                VisibleSlots = action.Buttons,
                 UsingEx = attack.useExSkill,
                 ExSkillIndex = attack.useExSkillIndex,
                 AttackerCount = attack.attackerCount,
@@ -148,12 +144,13 @@ internal sealed partial class BattleFrameCapture
                     ? players[leader]?.LaneId : null,
                 TargetLane = target >= 0 && command.enemyNotes is { } enemies && target < enemies.Count
                     ? enemies[target]?.LaneId : null,
-                ArrivalLanes = attackTeam != 0 && scene is not (12 or 13) ? Array.Empty<int>() :
-                    main.arrivePlayerNoteList is { } arrivals ? ReadList(arrivals, note => note.LaneId) : null
+                ArrivalLanes = (scene is 8 or 9 or 10 or 11 && attackTeam == 0 || scene is 12 or 13)
+                    ? (main.arrivePlayerNoteList is { } arrivals ? ReadList(arrivals, note => note.LaneId) : null)
+                    : Array.Empty<int>()
             },
             Calculation = ReadCalculation(data.battle_config),
             FieldEffects = ReadFields(),
-            Players = ReadList(main.activePlayerNotes, note => GameActorCapture.Read(note, player: true)),
+            Players = ReadList(main.activePlayerNotes, note => GameActorCapture.Read(note, player: true, playerRush: action.Rush)),
             Enemies = ReadList(main.activeEnemyNotes, note => GameActorCapture.Read(note, player: false)),
             Sisters = ReadList(main.PlayerSisterUnitList, ReadSister)
         };
@@ -176,9 +173,8 @@ internal sealed partial class BattleFrameCapture
             issue = "当前场地效果尚未取得";
         else if (snapshot.PlayerTeam.WeakHpState is null || snapshot.EnemyTeam.WeakHpState is null)
             issue = "当前 Weak 锁血与击破过渡尚待核对";
-        lastCommand = scene == 9 ? commandStamp : null;
         refreshCommand = capturedAt.AddSeconds(1);
-        lastAction = ObserveAction(main);
+        lastAction = action;
         if (snapshot.Players.Count > 0 && snapshot.Enemies.Count > 0) lastRoster = snapshot;
         return snapshot;
     }
@@ -199,7 +195,16 @@ internal sealed partial class BattleFrameCapture
     }
 
     private static bool MatchesCurrent(TSKBattleManager? candidate, BattlePresenterElementsModel elements) =>
-        candidate && candidate!.scene == TSKBattleManager.BattleScene.Main &&
+        candidate && candidate!.scene is
+            TSKBattleManager.BattleScene.Main or
+            TSKBattleManager.BattleScene.Finish or
+            TSKBattleManager.BattleScene.Fade or
+            TSKBattleManager.BattleScene.EndConnect or
+            TSKBattleManager.BattleScene.EndConnectWait or
+            TSKBattleManager.BattleScene.Result or
+            TSKBattleManager.BattleScene.ResultWait or
+            TSKBattleManager.BattleScene.ReStart or
+            TSKBattleManager.BattleScene.ReStartWait &&
         candidate.presenter is { } presenter && Il2CppSystem.Object.ReferenceEquals(presenter, elements);
 
     private static TSKBattleManager? FindManager(BattlePresenterElementsModel elements)
@@ -256,6 +261,23 @@ internal sealed partial class BattleFrameCapture
             Type = field.effect_type,
             Values = new[] { field.effect_value_1, field.effect_value_2, field.effect_value_3, field.effect_value_4, field.effect_value_5 }
         });
+    }
+
+    private static SumizomeSnapshot? ReadSumizome(TSKBattleTeam team)
+    {
+        if (team.Sumizome is not { Caster: { } caster, Data: { } data, Fronts: { } fronts } || !caster)
+            return null;
+        return new SumizomeSnapshot
+        {
+            CasterLane = caster.LaneId,
+            CasterUnitId = caster.UnitData.Id,
+            InitialFront = Math.Clamp(data.SkillValue4 > 0 ? data.SkillValue4 : data.SkillValue1, 0, 30),
+            StunRatePerLevel = data.SkillValue3,
+            Level = caster.SumiLv,
+            // Fronts are indexed by team NoteList position, not by LaneId.
+            Lanes = ReadList(team.NoteList, n => n.LaneId),
+            Fronts = fronts.ToArray()
+        };
     }
 
     private static TeamSnapshot ReadTeam(TSKBattleTeam team, BattleSnapshot snapshot, bool player, int rush)
@@ -330,6 +352,7 @@ internal sealed partial class BattleFrameCapture
             Resonance = ReadResonance(team),
             HasFlameWorld = world is not null,
             FlameWorld = world,
+            Sumizome = ReadSumizome(team),
             WeakHpState = weakData == null ? new WeakHpSnapshot { DamageBlocked = weak != null && weak.isWarning } :
                 phase == null ? null : ClientWeakGauge.ResolvePhase(weakData, phase),
             WeakGauge = phase,
@@ -492,14 +515,19 @@ internal sealed partial class BattleFrameCapture
             SkillUses = sister.ActiveSkillUsesCount,
             GaugeIncreaseRules = rules,
             NormalAttackGaugeGainMinimum = normals?.Sum(rule => rule.Minimum),
-            NormalAttackGaugeGainMaximum = normals?.Sum(rule => Math.Max(rule.Minimum, rule.MaximumExclusive - 1)),
+            NormalAttackGaugeGainMaximum = normals?.Sum(rule => rule.MaximumGain()),
             NormalAttackGaugeGainRuleCount = normals?.Count(),
             Unit = GameActorCapture.ReadUnit(sister.UnitData)
         };
     }
 
-    private readonly record struct CommandStamp(long Battle, int Scene, int Wave, int Turn, int Side,
-        int Leader, int Target, int Arrivals, bool Selecting, int CommandType, long AllyHp, long EnemyHp, int AllyEx,
-        int EnemyEx, int AllyStun, int EnemyStun, int AllyRush, int EnemyRush, long? Weak, bool? Warning, bool? Broken);
+    private void LeaveBattle()
+    {
+        lastBattleData = null;
+        lastRoster = null;
+        stage = null;
+        lastAction = default;
+        resultPublished = false;
+    }
 }
 

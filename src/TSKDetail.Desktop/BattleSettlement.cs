@@ -101,9 +101,13 @@ internal sealed record BattleSettlement(int Wave, int Turn, string Kind, long En
     {
         if (previous == null || previous.Wave != now.Wave || previous.BattleInstance != now.BattleInstance ||
             ReferenceEquals(previous, now)) return null;
-        long enemy = previous.EnemyTeam.Hp - now.EnemyTeam.Hp;
-        long ally = previous.PlayerTeam.Hp - now.PlayerTeam.Hp;
-        int gain = now.PlayerTeam.EffectiveEx - previous.PlayerTeam.EffectiveEx;
+        // The reader can see both empty teams before the first CT0 setup
+        // applies the opening HP and EX. Keep real effects between live frames.
+        bool initializing = now.Turn == 0 && previous.EnemyTeam.Hp == 0 && previous.PlayerTeam.Hp == 0 &&
+            now.EnemyTeam.Hp > 0 && now.PlayerTeam.Hp > 0;
+        long enemy = initializing ? 0 : previous.EnemyTeam.Hp - now.EnemyTeam.Hp;
+        long ally = initializing ? 0 : previous.PlayerTeam.Hp - now.PlayerTeam.Hp;
+        int gain = initializing ? 0 : now.PlayerTeam.EffectiveEx - previous.PlayerTeam.EffectiveEx;
         long? personal = now.BattleMode == 5 ? PersonalDamage(previous, now) : null;
         long? recorded = Recorded(previous.EnemyTeam, now.EnemyTeam);
         // DamageAttackTimeOverEffect queues a visual hit even when no damage

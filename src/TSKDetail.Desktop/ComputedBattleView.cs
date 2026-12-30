@@ -37,10 +37,10 @@ public sealed record ComputedBattleView
     internal string[] FieldDetails { get; init; } = Array.Empty<string>();
 
     public static ComputedBattleView Compute(BattleSnapshot snapshot, OverlaySelection selection) =>
-        Compute(snapshot, selection, null);
+        Compute(snapshot, selection, null, includeEx: true);
 
     internal static ComputedBattleView Compute(BattleSnapshot snapshot, OverlaySelection selection,
-        IReadOnlyDictionary<ulong, ObservedExEffectSource>? observedExSources)
+        IReadOnlyDictionary<ulong, ObservedExEffectSource>? observedExSources, bool includeEx = true)
     {
         int actorIndex = ResolveActor(snapshot, selection);
         int targetIndex = ResolveTarget(snapshot, selection);
@@ -51,6 +51,7 @@ public sealed record ComputedBattleView
             };
         ActorSnapshot actor = snapshot.Players[actorIndex];
         PanelValues? panel = BattlePresentation.Panel(snapshot, actor, out string panelIssue);
+        var input = snapshot;
         NormalDamageView? normal = null;
         ClientActionPrediction? ex1 = null, ex2 = null;
         string normalIssue = "", ex1Issue = "", ex2Issue = "";
@@ -62,31 +63,48 @@ public sealed record ComputedBattleView
         else if (!snapshot.Command.ArrivalLanes.Contains(actor.Lane)) normalIssue = "所选角色尚未到达行动点";
         else
         {
+            if (snapshot.Command.LeaderLane != actor.Lane || snapshot.Command.TargetLane != target.Lane)
+            {
+                input = snapshot.Fork();
+                input.Command = new CommandSnapshot
+                {
+                    Type = snapshot.Command.Type, IsSelecting = snapshot.Command.IsSelecting,
+                    ArrivalLanes = snapshot.Command.ArrivalLanes, LeaderLane = actor.Lane, TargetLane = target.Lane
+                };
+            }
             if (panel is null) normalIssue = panelIssue;
-            else normal = BattlePresentation.Normal(snapshot, actor, target, panel, out normalIssue);
-            ex1 = ClientActionPrediction.PredictEx(snapshot, actor, target, 1, EffectCatalog.Names, out ex1Issue);
-            ex2 = ClientActionPrediction.PredictEx(snapshot, actor, target, 2, EffectCatalog.Names, out ex2Issue);
+            else normal = BattlePresentation.Normal(input, actor, target, panel, out normalIssue);
+            if (includeEx)
+            {
+                ex1 = ClientActionPrediction.PredictEx(input, actor, target, 1, EffectCatalog.Names, out ex1Issue);
+                ex2 = ClientActionPrediction.PredictEx(input, actor, target, 2, EffectCatalog.Names, out ex2Issue);
+            }
         }
         return new ComputedBattleView
         {
             Snapshot = snapshot, SelectionRevision = selection.Revision, ActorIndex = actorIndex, TargetIndex = targetIndex,
             Panel = panel, PanelIssue = panelIssue,
-            Forecast = new BattleForecast(actor, target, snapshot,
+            Forecast = new BattleForecast(actor, target, input,
                 normal, normalIssue, ex1, ex1Issue, ex2, ex2Issue),
-            Effects = EffectFormatting.BuildRows(snapshot, actor, observedExSources),
-            TargetEffects = target is null ? Array.Empty<EffectDisplayRow>() :
+            Effects = includeEx ? EffectFormatting.BuildRows(snapshot, actor, observedExSources) : Array.Empty<EffectDisplayRow>(),
+            TargetEffects = !includeEx || target is null ? Array.Empty<EffectDisplayRow>() :
                 EffectFormatting.BuildRows(snapshot, target, observedExSources),
-            FieldDetails = EffectFormatting.BuildFieldDetails(snapshot, actor)
+            FieldDetails = includeEx ? EffectFormatting.BuildFieldDetails(snapshot, actor) : Array.Empty<string>()
         };
     }
 
     private static int ResolveActor(BattleSnapshot snapshot, OverlaySelection selection)
     {
-        int? lane = selection.FollowGame ? snapshot.Command.LeaderLane : selection.ActorLane;
-        int selected = FindLane(snapshot.Players, lane, selection.FollowGame);
+        bool automatic = selection.FollowGame || selection.ActorLane is null;
+        int? lane = automatic ? snapshot.Command.LeaderLane : selection.ActorLane;
+        var arriving = snapshot.Command.ArrivalLanes;
+        // During leader selection the client can retain the previous turn's index.
+        if (automatic && snapshot.Scene == 9 && arriving is { Count: > 0 } && lane is int leader && !arriving.Contains(leader))
+            lane = null;
+        int selected = FindLane(snapshot.Players, lane, automatic);
         if (selected >= 0) return selected;
 
-        if (selection.FollowGame && snapshot.Command.ArrivalLanes is { } arrivals)
+        if (automatic && arriving is { } arrivals)
         {
             foreach (int arrival in arrivals)
             {
@@ -99,8 +117,9 @@ public sealed record ComputedBattleView
 
     internal static int ResolveTarget(BattleSnapshot snapshot, OverlaySelection selection)
     {
-        int? lane = selection.FollowGame ? snapshot.Command.TargetLane : selection.TargetLane;
-        int selected = FindLane(snapshot.Enemies, lane, selection.FollowGame);
+        bool automatic = selection.FollowGame || selection.TargetLane is null;
+        int? lane = automatic ? snapshot.Command.TargetLane : selection.TargetLane;
+        int selected = FindLane(snapshot.Enemies, lane, automatic);
         if (selected >= 0) return selected;
         for (int i = 0; i < snapshot.Enemies.Count; i++)
         {

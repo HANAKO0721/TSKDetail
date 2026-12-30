@@ -8,7 +8,7 @@ public readonly struct ClientDamageCorrections
     // DmgUp definitions record an incoming-damage rate. Once registered they
     // still modify hit amounts, without sending a new EX gain or adding RUSH.
     internal static bool IsVulnerabilityRate(int type) => type is
-        404 or 410 or 411 or 412 or 415 or 418 or 419 or 420 or 421 or 422 or 424 or 426 or 428 or 432 or 441 or 442 or 447;
+        404 or 410 or 411 or 412 or 415 or 418 or 419 or 420 or 421 or 422 or 424 or 426 or 428 or 432 or 441 or 442 or 447 or 449;
 
     private readonly int divisor;
     private readonly int damageRate;
@@ -146,8 +146,62 @@ public readonly struct ClientDamageCorrections
     private long AddRate(long damage, int rate)
         => damage + (long)Math.Ceiling((float)damage * BattleRate(rate, divisor));
 
+    internal static IReadOnlyList<EffectSnapshot> AdvancePassiveCooldowns(
+        IReadOnlyList<EffectSnapshot> effects, int attackType, bool charged)
+    {
+        EffectSnapshot[]? updated = null;
+        for (int i = 0; i < effects.Count; i++)
+        {
+            EffectSnapshot effect = effects[i];
+            if (effect.Type is < 904 or > 907 || effect.PassiveCooldown > 0
+                || effect.Values.Length <= 2 || effect.Values[2] <= 0)
+                continue;
+            bool matched = effect.Type == 905 ? charged : attackType == effect.Type - 903;
+            if (!matched)
+                continue;
+            updated ??= effects.ToArray();
+            updated[i] = new EffectSnapshot
+            {
+                InstanceAddress = effect.InstanceAddress,
+                Id = effect.Id,
+                Type = effect.Type,
+                Target = effect.Target,
+                TargetValues = effect.TargetValues,
+                TimeType = effect.TimeType,
+                Time = effect.Time,
+                TimeMaximum = effect.TimeMaximum,
+                Values = effect.Values,
+                Apply = effect.Apply,
+                ApplyRate = effect.ApplyRate,
+                ApplyValues = effect.ApplyValues,
+                Trigger = effect.Trigger,
+                TriggerRate = effect.TriggerRate,
+                TriggerValues = effect.TriggerValues,
+                PassiveCooldown = effect.Values[2],
+                SkillEffectValue = effect.SkillEffectValue,
+                Suppressed = effect.Suppressed,
+                RushBaseCount = effect.RushBaseCount,
+                SourceUnitId = effect.SourceUnitId,
+                SourceLane = effect.SourceLane,
+                SourceSisterId = effect.SourceSisterId,
+                SisterUses = effect.SisterUses,
+                ReferenceBaseAttack = effect.ReferenceBaseAttack,
+                IsCopy = effect.IsCopy,
+                IsApplyAttackBuffUp = effect.IsApplyAttackBuffUp,
+                IsProhibited = effect.IsProhibited,
+                IsUsed = effect.IsUsed,
+                IconPriority = effect.IconPriority
+            };
+        }
+        return updated ?? effects;
+    }
+
+    internal static IReadOnlyList<ActorSnapshot>? CommandMembers(BattleSnapshot battle, ActorSnapshot actor) =>
+        actor.IsUnisonActive != false && battle.Command.ArrivalLanes is { Count: > 1 } lanes && lanes.Contains(actor.Lane)
+            ? battle.Players.Where(p => lanes.Contains(p.Lane)).ToArray() : null;
+
     /// <param name="attackType">Client attack kind: 1 normal, 2 charge, 3 unison or rumble, 4 EX.</param>
-    public static bool TryPrepare(BattleSnapshot battle, ActorSnapshot attacker, ActorSnapshot defender, int attackType,
+    public static bool TryPrepare(BattleSnapshot battle, ActorSnapshot? attacker, ActorSnapshot defender, int attackType,
         bool isPlayerAttack, IReadOnlyDictionary<int, string> effectTypeNames, out ClientDamageCorrections corrections,
         out string issue, TeamSnapshot? defendingTeamAtHit = null, int additionalStunRate = 0,
         int targetCount = 1, IReadOnlyList<ActorSnapshot>? unisonMembers = null)
@@ -160,17 +214,20 @@ public readonly struct ClientDamageCorrections
             issue = "战斗修正参数尚未取得";
             return false;
         }
-        if (!ClientFlameWorldFormula.TryCalculateDamageRate(battle, attacker, defender, isPlayerAttack,
-            out int flameWorldRate, out issue, defendingTeamAtHit))
+        int flameWorldRate = 0;
+        if (attacker is not null && !ClientFlameWorldFormula.TryCalculateDamageRate(battle, attacker, defender, isPlayerAttack,
+            out flameWorldRate, out issue, defendingTeamAtHit))
             return false;
 
         bool stunned = defender.StunWt != 0;
-        bool charged = unisonMembers != null ? unisonMembers.Any(a => (a.NoteStatus & 6) != 0) : (attacker.NoteStatus & 6) != 0;
+        bool charged = attackType == 3 && unisonMembers != null
+            ? unisonMembers.Any(a => (a.NoteStatus & 6) != 0)
+            : attacker is not null && (attacker.NoteStatus & 6) != 0;
         var attackingNotes = isPlayerAttack ? battle.Players : battle.Enemies;
         List<EffectSnapshot>? packetRules = null;
         bool collapseApplied = false;
-        TenkeiSnapshot? tenkei = attacker.TenkeiState;
-        if (stunned && tenkei is null)
+        TenkeiSnapshot? tenkei = attacker?.TenkeiState;
+        if (attacker is not null && stunned && tenkei is null)
         {
             issue = "天啓眩晕增伤状态尚未取得";
             return false;
@@ -198,7 +255,7 @@ public readonly struct ClientDamageCorrections
 
             switch (effect.Type)
             {
-                case 923:
+                case 923 when attacker is not null:
                     if (effect.Values.Length < 5 || ClientFieldEffects.MatchesRaceOrMainAttribute(battle, attacker,
                             isPlayerAttack, effect.Values[1], effect.Values[2], effect.Values[4] != 0) is not bool exempt)
                     {
@@ -207,7 +264,7 @@ public readonly struct ClientDamageCorrections
                     }
                     if (!exempt) cutRate -= effect.Values[0];
                     break;
-                case 423 when attacker.Unit.Attribute == 5 && !collapseApplied:
+                case 423 when attacker is { Unit.Attribute: 5 } && !collapseApplied:
                     if (defender.CollapseCount is not int stacks || effect.Values.Length < 5 || effect.Values[1] <= 0)
                     {
                         issue = "崩坏 423 的层数或分档尚未取得";
@@ -216,24 +273,25 @@ public readonly struct ClientDamageCorrections
                     extraDamageRate += effect.Values[0] + Math.Min(effect.Values[4] - 1, stacks / effect.Values[1]) * effect.Values[2];
                     collapseApplied = true;
                     break;
-                case 437 when attacker.Unit.Attribute == 5:
+                case 437 when attacker is { Unit.Attribute: 5 }:
                     extraDamageRate += effect.Values[0];
                     break;
-                case 440:
+                case 440 when attacker is not null:
                     if (!TryMatchRace(battle, attacker, isPlayerAttack, 3, true, 440, out var demon, out issue)) return false;
                     if (demon) extraDamageRate += effect.Values[0];
                     break;
                 case 903 or 933:
                     var defenders = isPlayerAttack ? battle.Enemies : battle.Players;
-                    for (int index = 0; index < defenders.Count; index++)
+                    foreach (ActorSnapshot unit in defenders)
                     {
-                        if ((effect.Values[1] & (1 << index)) == 0 || defenders[index].StunWt != 0) continue;
+                        if (unit.IsDead || unit.IsDefeated || unit.Lane is < 0 or >= 32
+                            || (effect.Values[1] & (1 << unit.Lane)) == 0 || unit.StunWt != 0) continue;
                         if (effect.Type == 903) damageRate -= effect.Values[0];
                         else cutRate -= effect.Values[0];
                         break;
                     }
                     break;
-                case 908 when attacker.Unit.Camp != effect.Values[1]:
+                case 908 when attacker is not null && attacker.Unit.Camp != effect.Values[1]:
                     damageRate -= effect.Values[0];
                     break;
                 case 910 or 911:
@@ -249,18 +307,19 @@ public readonly struct ClientDamageCorrections
                 case 925 or 926 or 928 or 929:
                     (packetRules ??= new()).Add(effect);
                     break;
-                case 935 or 940:
-                    if (!attacker.IsUnisonActive.HasValue && unisonMembers == null)
+                case 935 or 940 when attacker is not null:
+                    bool? unisonForCount = unisonMembers != null ? unisonMembers.Count > 1 : attacker.IsUnisonActive;
+                    if (unisonForCount is not bool isUnisonCount)
                     {
                         issue = $"减伤 {effect.Type} 需要当前合击成员";
                         return false;
                     }
                     cutRate -= effect.Values[0];
-                    if (attacker.IsUnisonActive == true || unisonMembers?.Count > 1)
+                    if (isUnisonCount)
                     {
                         var participants = (unisonMembers ?? attackingNotes).Where(a => a.RemainingNotes == 0
                             && a.StunWt == 0 && !a.IsDead && !a.IsDefeated
-                            && !a.ActiveEffects.Any(e => e.Type is 501 or 443)).ToArray();
+                            && !a.ActiveEffects.Any(e => e.Type is 501 or 508 or 443)).ToArray();
                         int distinct = effect.Type == 935 ? participants.Length : DistinctUnisonTypes(participants, effect.Values[2]);
                         if (distinct < 0)
                         {
@@ -271,16 +330,16 @@ public readonly struct ClientDamageCorrections
                     }
                     break;
                 case 414:
-                case 416 when attacker.Unit.Attribute == 1:
-                case 425 when attacker.Unit.Attribute == 4:
-                case 429 when attacker.Unit.Attribute == 2:
-                case 430 when attacker.Unit.AttackKind == 1:
-                case 434 when attacker.Unit.Attribute == 3:
-                case 435 when attacker.Unit.AttackKind == 3:
-                case 436 when attacker.Unit.AttackKind == 2:
+                case 416 when attacker is { Unit.Attribute: 1 }:
+                case 425 when attacker is { Unit.Attribute: 4 }:
+                case 429 when attacker is { Unit.Attribute: 2 }:
+                case 430 when attacker is { Unit.AttackKind: 1 }:
+                case 434 when attacker is { Unit.Attribute: 3 }:
+                case 435 when attacker is { Unit.AttackKind: 3 }:
+                case 436 when attacker is { Unit.AttackKind: 2 }:
                     extraDamageRate += effect.Values[0];
                     break;
-                case 438 or 439:
+                case 438 or 439 when attacker is not null:
                     int race = effect.Type == 438 ? 1 : 2;
                     if (!TryMatchRace(battle, attacker, isPlayerAttack, race, true, effect.Type, out bool matchesRace, out issue))
                         return false;
@@ -302,22 +361,23 @@ public readonly struct ClientDamageCorrections
                     if (matched) damageRate += effect.Values[1];
                     else if (effect.PassiveCooldown <= 0) damageRate -= effect.Values[0];
                     break;
-                case 919:
-                    // Native D37A0C skips the cut when the attacker's unison view is active.
-                    if (attacker.IsUnisonActive is not bool unisonForCut)
+                case 919 when attacker is not null:
+                    // Native skips the cut when the attacker's unison view is active.
+                    bool? unisonForCut = unisonMembers != null ? unisonMembers.Count > 1 : attacker.IsUnisonActive;
+                    if (unisonForCut is not bool isUnisonCut)
                     {
                         issue = "攻击者合击状态尚未取得（非合击单位减伤）";
                         return false;
                     }
-                    if (!unisonForCut) cutRate -= effect.Values[0];
+                    if (!isUnisonCut) cutRate -= effect.Values[0];
                     break;
-                case 909:
+                case 909 when attacker is not null:
                     if (!TryMatchRaceCut(battle, attacker, isPlayerAttack, effect.Values, out bool raceCut, out issue))
                         return false;
                     if (raceCut) cutRate -= effect.Values[0];
                     break;
-                case 913 when MatchesComparison(attacker.Unit.AttackKind, effect):
-                case 915 when MatchesComparison(attacker.Unit.Attribute, effect):
+                case 913 when attacker is not null && MatchesComparison(attacker.Unit.AttackKind, effect):
+                case 915 when attacker is not null && MatchesComparison(attacker.Unit.Attribute, effect):
                     cutRate -= effect.Values[0];
                     break;
                 case 914:
@@ -332,38 +392,48 @@ public readonly struct ClientDamageCorrections
             }
         }
 
-        if (stunned)
+        int fieldCutRate = 0;
+        if (attacker is not null)
         {
-            foreach (EffectSnapshot effect in attacker.ActiveEffects)
+            if (stunned)
             {
-                if (effect.Type is 30013 or 30034 or 30059) stunRate += effect.SkillEffectValue;
-                if (effect.Type == 3004) stunRate += effect.Values[0];
+                var defendingTeam = defendingTeamAtHit ?? (isPlayerAttack ? battle.EnemyTeam : battle.PlayerTeam);
+                if (defendingTeam.Sumizome is { } area)
+                {
+                    int laneIndex = Array.IndexOf(area.Lanes, defender.Lane);
+                    if (laneIndex >= 0 && laneIndex < area.Fronts.Length && defender.RemainingNotes >= area.Fronts[laneIndex])
+                        stunRate += area.Level * area.StunRatePerLevel;
+                }
+                foreach (EffectSnapshot effect in attacker.ActiveEffects)
+                {
+                    if (effect.Type is 30013 or 30034 or 30059) stunRate += effect.SkillEffectValue;
+                    if (effect.Type == 3004) stunRate += effect.Values[0];
+                }
+            }
+
+            int[] attackerFieldTypes = stunned ? new[] { 8, 1003 } : new[] { 8 };
+            if (!ClientFieldEffects.TryGetApplicableFields(battle, attacker, isPlayerAttack, attackerFieldTypes,
+                    out var attackerFields, out issue))
+                return false;
+
+            foreach (FieldEffectSnapshot field in attackerFields)
+            {
+                // Each field 8 recalculates the cut from the same damage. The last one wins.
+                if (field.Type == 8) fieldCutRate = field.Values[0];
+                else if (field.Type == 1003) stunRate += field.Values[0];
+            }
+
+            if (!stunned)
+            {
+                if (!ClientFieldEffects.TryGetApplicableFields(battle, defender, !isPlayerAttack, new[] { 5 },
+                        out var defenderFields, out issue))
+                    return false;
+                foreach (FieldEffectSnapshot field in defenderFields)
+                    cutRate -= field.Values[0];
             }
         }
 
-        int[] attackerFieldTypes = stunned ? new[] { 8, 1003 } : new[] { 8 };
-        if (!ClientFieldEffects.TryGetApplicableFields(battle, attacker, isPlayerAttack, attackerFieldTypes,
-                out var attackerFields, out issue))
-            return false;
-
-        int fieldCutRate = 0;
-        foreach (FieldEffectSnapshot field in attackerFields)
-        {
-            // Each field 8 recalculates the cut from the same damage. The last one wins.
-            if (field.Type == 8) fieldCutRate = field.Values[0];
-            else if (field.Type == 1003) stunRate += field.Values[0];
-        }
-
-        if (!stunned)
-        {
-            if (!ClientFieldEffects.TryGetApplicableFields(battle, defender, !isPlayerAttack, new[] { 5 },
-                    out var defenderFields, out issue))
-                return false;
-            foreach (FieldEffectSnapshot field in defenderFields)
-                cutRate -= field.Values[0];
-        }
-
-        float down = stunned ? 2f + BattleRate(stunRate, divisor) : 1f;
+        float down = attacker is not null && stunned ? 2f + BattleRate(stunRate, divisor) : 1f;
         int boost = isPlayerAttack && battle.Calculation.BoostRate > 0 ? battle.Calculation.BoostRate : 1;
         corrections = new ClientDamageCorrections(divisor, down, damageRate, extraDamageRate, boost,
             cutRate, nonCriticalCutRate, limit, fieldCutRate, packetRules);

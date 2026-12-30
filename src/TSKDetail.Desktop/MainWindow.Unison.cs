@@ -14,6 +14,7 @@ public partial class MainWindow
     private UnisonDisplay? currentGroup;
     private UnisonPlan? previousPlan;
     private int? lastFocused;
+    private int lastRecordedSlot;
     private readonly Dictionary<int, ImageSource> portraits = new();
     private static readonly Dictionary<string, string> Names = new(StringComparer.Ordinal);
 
@@ -50,10 +51,13 @@ public partial class MainWindow
         }
         if (currentGroup?.Key.Battle == data.BattleInstance) ShowFace(currentGroup.Selected);
         if (currentGroup?.Key.Battle == data.BattleInstance && QueueRows.ItemsSource is QueueRow[] rows)
-            QueueRows.ItemsSource = rows.Select(r => r with
+        {
+            var updated = rows.Select(r => r with
             {
                 Portrait = portraits.GetValueOrDefault(currentGroup.Members.First(m => m.Lane == r.Lane).Actor.Unit.Id)
             }).ToArray();
+            if (!rows.SequenceEqual(updated)) QueueRows.ItemsSource = updated;
+        }
     }
 
     private void ShowFace(MemberStep step)
@@ -69,18 +73,7 @@ public partial class MainWindow
     {
         if (!IsInitialized || _updating) return;
         bool preview = PreviewTab.IsChecked == true;
-        if (!preview)
-        {
-            _updating = true;
-            FollowSelection.IsChecked = true;
-            _updating = false;
-        }
-        var last = RequestedSelection;
-        Volatile.Write(ref _selection, last with
-        {
-            Preview = preview, FollowGame = !preview || last.FollowGame, Revision = last.Revision + 1,
-            Plan = last.Plan is null ? null : last.Plan with { Inspect = null }
-        });
+        RequestSelection(!preview, preview, null);
     }
 
     private void InspectMember(object sender, RoutedEventArgs e)
@@ -88,11 +81,7 @@ public partial class MainWindow
         if (sender is not Button { DataContext: QueueRow row } || currentGroup == null) return;
         var plan = ActivePlan() with { Inspect = row.Lane };
         if (currentGroup.IsLive)
-        {
-            var current = RequestedSelection;
-            Volatile.Write(ref _selection, current with { Plan = plan, Revision = current.Revision + 1 });
-            lastFocused = null;
-        }
+            RequestSelection(false, false, plan);
         else RequestPlan(plan, false);
     }
 
@@ -116,12 +105,7 @@ public partial class MainWindow
     private void RequestPlan(UnisonPlan plan, bool undo)
     {
         if (undo) previousPlan = ActivePlan();
-        _updating = true;
-        PreviewTab.IsChecked = true;
-        _updating = false;
-        var request = RequestedSelection;
-        Volatile.Write(ref _selection, request with { Preview = true, Plan = plan, Revision = request.Revision + 1 });
-        lastFocused = null;
+        RequestSelection(false, true, plan);
     }
 
     private void ToggleGauge(object sender, RoutedEventArgs e)
@@ -316,7 +300,9 @@ public partial class MainWindow
             _updating = updating;
         }
         StatusChoice.ToolTip = "切换本轮符合条件的异常和概率强晕。比较全部命中与均未命中两种情况，实际结果可逐目标不同。";
-        QueueRows.ItemsSource = g.Members.Select((a, i) => MakeRow(a, i, g, b, edit)).ToArray();
+        var nextRows = g.Members.Select((a, i) => MakeRow(a, i, g, b, edit)).ToArray();
+        if (QueueRows.ItemsSource is not QueueRow[] previousRows || !previousRows.SequenceEqual(nextRows))
+            QueueRows.ItemsSource = nextRows;
         bool counting = g.IsLive && g.Members.Any(a => !a.Settled && a.GroupCount is int count && count < a.Rush.Groups);
         QueueTotal.Text = counting ? Measured(g.DisplayTotal) : g.MembersTotal is double sum ? GroupNumber(sum) : "—";
         if (!counting && g.Members.Any(m => !m.Settled && m.Lower.HasValue) && g.MembersTotal.HasValue)
@@ -341,6 +327,10 @@ public partial class MainWindow
                 notes.Add(g.Members.Any(m => !m.Settled && m.Lower.HasValue)
                     ? $"含合击约 {GroupNumber(g.SumEdge(false) + finish.Mean)}–{GroupNumber(g.SumEdge(true) + finish.Mean)}"
                     : $"含合击约 {GroupNumber(g.MembersTotal + finish.Mean)}");
+            if (g.FinisherNet is { } net && net.Mean != finish.Mean) notes.Add($"敌方净扣 HP 约 {net.Mean:N0}");
+            if (g.FinisherReflection > 0) notes.Add($"我方反伤约 {g.FinisherReflection:N0}");
+            if (g.FinisherWeak is { } cut)
+                notes.Add(cut.Low == cut.High ? $"合击预计 Weak 削减 {cut.Low:N0}" : $"合击预计 Weak 削减 {cut.Low:N0}–{cut.High:N0}");
         }
         FinisherRow.Visibility = g.ActualFinisher.HasValue ? Visibility.Visible : Visibility.Collapsed;
         if (g.ActualFinisher is long confirmed && g.RushAfterFinisher is int end)
@@ -402,12 +392,13 @@ public partial class MainWindow
         EventText.Text = string.Join("  ·  ", recent.Select(LocalEvent));
         EventText.ToolTip = string.Join("\n", throughFocus.SelectMany((a, i) =>
             StackLabels(a.Events).Select(e => $"第 {i + 1} 位 · {LocalEvent(e)}")));
-        if (lastFocused != g.Focus || row.Recorded && row.Slot != 0)
+        if (lastFocused != g.Focus || row.Recorded && row.Slot != lastRecordedSlot)
         {
             var choice = row.Slot == 1 ? Ex1Forecast : row.Slot == 2 ? Ex2Forecast : NormalForecast;
             choice.IsChecked = true;
             lastFocused = g.Focus;
         }
+        lastRecordedSlot = row.Recorded ? row.Slot : 0;
         DrawRush(g, row, pulse, b);
 
         string LocalEvent(string message)
@@ -433,12 +424,14 @@ public partial class MainWindow
             string part = g.ActualFinisher is long hp && g.RecordedFinisher > hp ? $"   合击扣血 {hp:N0}" : "";
             return $"实际扣血 {g.Confirmed:N0}   过量 {raw - g.Confirmed:N0}" + part;
         }
+        string shieldNote = "";
         if (g.Members[^1].ShieldAfter is { } shield)
         {
             string amount = shield.Low == shield.High ? $"{shield.Low:N0}" : $"{shield.Low:N0}–{shield.High:N0}";
-            return $"成员出手后盾余 {amount}" + (g.ShieldBreaks.Count > 0 ? "   可切换破盾时机" : "");
+            shieldNote = $"成员出手后盾余 {amount}" + (g.ShieldBreaks.Count > 0 ? "   可切换破盾时机" : "");
         }
-        if (g.HpAfterFinisher is not { Low: 0 } remaining || battle.EnemyTeam.Hp <= 0) return "";
+        if (g.HpAfterFinisher is not { Low: 0 } remaining || battle.EnemyTeam.Hp <= 0) return shieldNote;
+        if (shieldNote.Length > 0) shieldNote += "   ";
         string Stage(bool certain)
         {
             for (int i = 0; i < g.Members.Count; i++)
@@ -448,9 +441,9 @@ public partial class MainWindow
         string earliest = Stage(false);
         long top = battle.EnemyTeam.Hp;
         if (remaining.High > 0)
-            return $"{earliest}起可击破   本分支扣血 {top - remaining.High:N0}–{top:N0}";
+            return shieldNote + $"{earliest}起可击破   本分支扣血 {top - remaining.High:N0}–{top:N0}";
         string by = Stage(true);
-        return (by == earliest ? $"{by}可击破" : $"{earliest}起可击破 · 最迟{by}") + $"   本分支扣血 {top:N0}";
+        return shieldNote + (by == earliest ? $"{by}可击破" : $"{earliest}起可击破 · 最迟{by}") + $"   本分支扣血 {top:N0}";
     }
 
     private QueueRow MakeRow(MemberStep s, int index, UnisonDisplay g, BattleSnapshot b, bool edit)
@@ -467,6 +460,11 @@ public partial class MainWindow
             if (issue.Length > 0) return issue;
             var skill = i == 1 ? skills.Ex1 : skills.Ex2;
             string price = skill?.Cost == 9999 ? "消耗全部 EX，最低 100" : cost.HasValue ? $"消耗 {cost}" : "费用未确定";
+            // Eligibility is checked before the normal. The RUSH discount is charged
+            // at the end of that normal, using the selected preview branch.
+            if (edit && cost is int threshold && skill is not null && skill.Effects.Any(e => e.Type == 743) &&
+                ClientSkillSelection.Cost(s.View.Snapshot, s.Actor, skill, s.Rush.AfterNormal) is int spend && spend != threshold)
+                price = $"选技需 {threshold} · 预计消耗 {spend}";
             return s.Ex >= 0 ? $"EX{i} · {price} · 出手 EX {s.Ex}" : $"EX{i} · {price}";
         }
         string action = s.Slot switch { 1 => left, 2 => right, _ => "普攻" };
@@ -522,7 +520,9 @@ public partial class MainWindow
         }
         string after = step == g.Members[^1] ? (g.Members.Count == 1 ? "行动后" : "交给合击") : "下一位";
         summary.Add(new(after, $"R{path.After}  ×{BaseMultiplier(snapshot, path.After):0.00}"));
-        RushSteps.ItemsSource = summary;
+        var summaryRows = summary.ToArray();
+        if (RushSteps.ItemsSource is not HitCell[] previousSummary || !previousSummary.SequenceEqual(summaryRows))
+            RushSteps.ItemsSource = summaryRows;
         if (path.Blocked > 0)
         {
             HitArea.Visibility = Visibility.Visible;
@@ -547,22 +547,28 @@ public partial class MainWindow
             PacketText.Text = $"第 {count}/{path.Groups} 段 · {step.Packets}/{path.Groups * recipients} 命中 · 本段实伤 {step.LastGroup:N0}";
             var cells = new List<HitCell> { new("刚命中", Tag(path.At(count - 1))) };
             if (count < path.Groups) cells.Add(new("下一段", Tag(path.At(count))));
-            HitStrip.ItemsSource = cells;
+            var cellRows = cells.ToArray();
+            if (HitStrip.ItemsSource is not HitCell[] previousCells || !previousCells.SequenceEqual(cellRows))
+                HitStrip.ItemsSource = cellRows;
         }
         else
         {
             int[] segments = path.Groups <= 6 ? Enumerable.Range(0, path.Groups).ToArray() :
                 new[] { 0, 1, path.Groups / 2, path.Groups - 2, path.Groups - 1 };
             var crossing = (step.Slot == 1 ? step.View.Ex1 : step.View.Ex2)?.RushSisterActivation;
+            var supportSegments = crossing is { } first
+                ? first.Later.Select(s => s.AfterSegment).Prepend(first.AfterSegment).ToArray() : Array.Empty<int>();
             var firstCritical = g.FirstCritical?.Lane == step.Lane ? g.FirstCritical.Value.Hit : 0;
             if (path.Groups > 6)
-                segments = segments.Concat(new[] { firstCritical - 1, crossing?.AfterSegment ?? -1 })
+                segments = segments.Append(firstCritical - 1).Concat(supportSegments)
                     .Where(i => i >= 0 && i < path.Groups).Distinct().OrderBy(i => i).ToArray();
-            HitStrip.ItemsSource = segments.Select(i =>
+            var segmentRows = segments.Select(i =>
             {
-                string title = firstCritical == i + 1 ? "首暴" : crossing?.AfterSegment == i ? "支援" : $"第 {i + 1} 段";
+                string title = firstCritical == i + 1 ? "首暴" : supportSegments.Contains(i) ? "支援" : $"第 {i + 1} 段";
                 return new HitCell($"{title} · R{path.At(i)}", i < path.Blocked ? "屏障" : Multiplier(path.At(i)));
             }).ToArray();
+            if (HitStrip.ItemsSource is not HitCell[] previousSegments || !previousSegments.SequenceEqual(segmentRows))
+                HitStrip.ItemsSource = segmentRows;
         }
     }
 

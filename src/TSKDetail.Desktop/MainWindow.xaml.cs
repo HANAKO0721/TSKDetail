@@ -18,6 +18,7 @@ public partial class MainWindow : Window
     private bool _interactive;
     private bool _closing;
     private bool _updating;
+    private static readonly string ReaderVersion = typeof(MainWindow).Assembly.GetName().Version!.ToString(3);
     private OverlaySelection _selection = new(null, null, true, 0);
 
     public OverlaySelection RequestedSelection => Volatile.Read(ref _selection);
@@ -25,6 +26,7 @@ public partial class MainWindow : Window
     public MainWindow()
     {
         InitializeComponent();
+        LiveTab.Click += (_, _) => FollowSelection.IsChecked = true;
         CharacterChoice.AddHandler(Mouse.PreviewMouseDownOutsideCapturedElementEvent,
             new MouseButtonEventHandler(RedirectCapturedControlPress), handledEventsToo: true);
         TargetChoice.AddHandler(Mouse.PreviewMouseDownOutsideCapturedElementEvent,
@@ -89,6 +91,7 @@ public partial class MainWindow : Window
 
     public void ClearBattle(string message)
     {
+        if (_snapshot is not null) ResetBattleSelection();
         _snapshot = null;
         ResetGroup();
         portraits.Clear();
@@ -110,13 +113,17 @@ public partial class MainWindow : Window
     {
         if (view.SelectionRevision != RequestedSelection.Revision) return false;
         BattleSnapshot snapshot = view.Snapshot;
+        if (_snapshot?.BattleInstance != snapshot.BattleInstance) BodyScroll.ScrollToTop();
         _snapshot = snapshot;
         _updating = true;
-        UpdateChoices(CharacterChoice, snapshot.Players);
-        UpdateChoices(TargetChoice, snapshot.Enemies);
-        CharacterChoice.SelectedIndex = view.ActorIndex;
-        TargetChoice.SelectedIndex = view.TargetIndex;
-        _updating = false;
+        try
+        {
+            UpdateChoices(CharacterChoice, snapshot.Players);
+            UpdateChoices(TargetChoice, snapshot.Enemies);
+            CharacterChoice.SelectedIndex = view.ActorIndex;
+            TargetChoice.SelectedIndex = view.TargetIndex;
+        }
+        finally { _updating = false; }
         string stage = view.Round is { } round
             ? $"CT {round.Turn} · {round.Stage}{(round.IsSettling ? " · 本轮记录" : "")}"
             : snapshot.Scene == 9 ? "等待行动" : "行动结算中";
@@ -136,8 +143,7 @@ public partial class MainWindow : Window
         string rules = snapshot.ClientRulesVersion is { } version && version != snapshot.ClientVersion ? $" · 等价规则 {version}" : "";
         UpdateStatus.Text = $"只读 · 适配 {snapshot.ClientVersion}{rules} · {snapshot.CapturedAt.ToLocalTime():HH:mm:ss}";
         RenderUnison(view);
-        var detail = view.Group is { } display && (display.Preview || display.IsLive && RequestedSelection.FollowGame)
-            ? display.Selected.View : view;
+        var detail = DetailView(view);
         if (detail.ActorIndex >= 0) RenderSelection(detail);
         else ClearSelection();
         RenderPrediction(detail);
@@ -146,18 +152,30 @@ public partial class MainWindow : Window
         return true;
     }
 
+    private ComputedBattleView DetailView(ComputedBattleView view) =>
+        view.Group is { } display && (display.Preview || !display.IsLive || RequestedSelection.FollowGame || RequestedSelection.Plan?.Key == display.Key)
+            ? display.Selected.View : view;
+
     internal bool RenderManaged(ComputedBattleView view, string? captureIssue = null, BattleSampleStatus? sampleStatus = null)
     {
+        if (_snapshot is { } shown && shown.BattleInstance != view.Snapshot.BattleInstance)
+        {
+            ResetGroup();
+            if (!RequestedSelection.FollowGame)
+            {
+                ResetBattleSelection();
+                return false;
+            }
+        }
         if (!Render(view)) return false;
         string source = string.IsNullOrEmpty(captureIssue) ? "实战预测" : "已读取战场";
         if (!string.IsNullOrEmpty(captureIssue))
         {
             source = captureIssue;
-            var detail = view.Group is { } display && (display.Preview || display.IsLive && RequestedSelection.FollowGame)
-                ? display.Selected.View : view;
+            var detail = DetailView(view);
             ForecastRow Explain(RadioButton control, string label, bool known, string reason)
             {
-                if (known || reason.Contains("消耗") || reason.Contains("冷却") || reason.Contains("封印"))
+                if (known || reason.Contains("消耗") || reason.Contains("未解锁") || reason.Contains("冷却") || reason.Contains("封印"))
                     return (ForecastRow)control.Content;
                 return UnavailableForecast(label, captureIssue);
             }
@@ -165,7 +183,12 @@ public partial class MainWindow : Window
                 Explain(Ex1Forecast, "EX1", detail.Ex1 != null, detail.Ex1Issue),
                 Explain(Ex2Forecast, "EX2", detail.Ex2 != null, detail.Ex2Issue));
         }
-        UpdateStatus.ToolTip = captureIssue;
+        if (view.Snapshot.ManagedReaderVersion is { Length: > 0 } reader && reader != ReaderVersion)
+        {
+            source = "请同步更新读取器 · " + source;
+            UpdateStatus.ToolTip = $"读取器 {reader} · 桌面 {ReaderVersion}。请同时更新两个组件。\n{captureIssue}".TrimEnd();
+        }
+        else UpdateStatus.ToolTip = captureIssue;
         UpdateStatus.Text = $"{source} · {view.Snapshot.ClientVersion} · {view.Snapshot.CapturedAt.ToLocalTime():HH:mm:ss}";
         if (sampleStatus is { } samples)
             SetSampleStatus(samples, view.Snapshot.ClientVersion);
@@ -192,18 +215,43 @@ public partial class MainWindow : Window
         var lines = new List<string>();
         AddBrand("我方", snapshot.PlayerTeam);
         AddBrand("敌方", snapshot.EnemyTeam);
+        if (snapshot.Stage is { IsSoloRaid: true } && snapshot.EnemyTeam.WeakGauge is { } weak)
+        {
+            string state = weak.IsBreaking == true ? "Weak 击破结算中" :
+                weak.IsBroken ? $"BREAK 已过 {weak.BreakElapsedCt}/{weak.RecoveryTime} CT" :
+                weak.IsWarning ? $"Weak {weak.Value:N0}/{weak.Maximum:N0}" : $"Weak 上限 {weak.Maximum:N0}";
+            if (weak is { IsWarning: true, IsBreaking: false } &&
+                snapshot.EnemyTeam.WeakGaugeRaw?.Phases.FirstOrDefault()?.SpecialTriggers.FirstOrDefault()?.Type == 1)
+            {
+                // The opening banner shows the limit. CheckCT fires after the counter passes it.
+                int left = weak.WarningLimit - Math.Max(0, weak.WarningElapsedCt - 1);
+                state += left > 0 ? $" · 距 SP {left} CT" : " · SP 结算中";
+            }
+            if (snapshot.EnemyTeam.WeakHpState is { MinimumHp: > 0 } floor)
+                state += $" · 锁血 {floor.MinimumHp:N0}";
+            if (ClientWeakGauge.OnlyActionDebits(weak))
+            {
+                state += " · 按行动削减";
+                if (weak.IsWarning && weak.IsBreaking == false)
+                {
+                    var cuts = new List<string>();
+                    foreach (var ally in snapshot.Players.Where(a => !a.IsDead && !a.IsDefeated))
+                    {
+                        if (ClientWeakGauge.TryProjectEvent(weak, ally, weak.Value, WeakGaugeAction.AttackAction,
+                            0, 0, snapshot.Calculation.CorrectionDivisor, out var reduction, out _))
+                            cuts.Add($"{ally.Lane + 1}号 {reduction.Reduction:N0}");
+                    }
+                    if (cuts.Count > 0) state += " · 普攻 " + string.Join("、", cuts);
+                }
+            }
+            lines.Add(state);
+        }
         foreach (SisterSnapshot sister in snapshot.Sisters)
         {
-            string name = string.IsNullOrWhiteSpace(sister.Unit.CharacterName) ? $"#{sister.Unit.Id}" : sister.Unit.CharacterName;
-            string line = $"Sister {name} · 量表";
-            if (sister.MaxGauge <= 0)
-            {
-                lines.Add($"{line}待取得");
-                continue;
-            }
-
-            line += $" {sister.Gauge}/{sister.MaxGauge} · 已发动 {sister.SkillUses} 次";
-            if (sister is { NormalAttackGaugeGainRuleCount: 1, NormalAttackGaugeGainMinimum: int minimum,
+            string name = Local(ClientSisterTriggers.SisterName(sister));
+            string gauge = sister.MaxGauge > 0 ? $"{sister.Gauge}/{sister.MaxGauge}" : $"{sister.Gauge}（上限待取得）";
+            string line = $"Sister {name} · 量表 {gauge} · 已发动 {sister.SkillUses} 次";
+            if (sister is { NormalAttackGaugeGainRuleCount: > 0, NormalAttackGaugeGainMinimum: int minimum,
                 NormalAttackGaugeGainMaximum: int maximum })
                 line += $" · 下次我方普攻增加 {FormatRange(minimum, maximum)}";
             lines.Add(line);
@@ -236,7 +284,7 @@ public partial class MainWindow : Window
 
     private static void UpdateChoices(ComboBox box, IReadOnlyList<ActorSnapshot> actors)
     {
-        var options = actors.Select(a => new ChoiceLabel($"{a.Lane + 1} · {Local(a.Unit.CharacterName)}")).ToArray();
+        var options = actors.Select(a => new ChoiceLabel($"{a.Lane + 1} · {Local(string.IsNullOrWhiteSpace(a.Unit.CharacterName) ? DisplayName(a.Unit) : a.Unit.CharacterName)}")).ToArray();
         if (box.ItemsSource is not ChoiceLabel[] previous || !previous.SequenceEqual(options))
             box.ItemsSource = options;
     }
@@ -244,22 +292,44 @@ public partial class MainWindow : Window
     private void SelectionChanged(object sender, SelectionChangedEventArgs e)
     {
         if (_updating || _snapshot is null) return;
-        if (FollowSelection.IsChecked == true) FollowSelection.IsChecked = false;
-        else UpdateRequest();
-    }
-    private void FollowChanged(object sender, RoutedEventArgs e)
-    {
-        if (_snapshot is not null && !_updating) UpdateRequest();
-    }
-    private void UpdateRequest()
-    {
-        if (_snapshot is null) return;
-        int? actor = CharacterChoice.SelectedIndex >= 0 && CharacterChoice.SelectedIndex < _snapshot.Players.Count ? _snapshot.Players[CharacterChoice.SelectedIndex].Lane : null;
-        int? target = TargetChoice.SelectedIndex >= 0 && TargetChoice.SelectedIndex < _snapshot.Enemies.Count ? _snapshot.Enemies[TargetChoice.SelectedIndex].Lane : null;
-        OverlaySelection previous = RequestedSelection;
-        Volatile.Write(ref _selection, previous with { ActorLane = actor, TargetLane = target, FollowGame = FollowSelection.IsChecked == true, Revision = previous.Revision + 1 });
+        var plan = RequestedSelection.Plan;
+        RequestSelection(false, true, plan is null ? null : plan with { Inspect = null });
         ClearSelection();
         SetUnavailableForecasts("正在计算");
+    }
+
+    private void FollowChanged(object sender, RoutedEventArgs e)
+    {
+        if (!IsInitialized || _updating) return;
+        bool follow = FollowSelection.IsChecked == true;
+        RequestSelection(follow, !follow, null);
+    }
+
+    private void ResetBattleSelection()
+    {
+        RequestSelection(true, false, null);
+        previousPlan = null;
+    }
+
+    private void RequestSelection(bool follow, bool preview, UnisonPlan? plan)
+    {
+        var previous = RequestedSelection;
+        int? actor = follow ? null : _snapshot?.Players.ElementAtOrDefault(CharacterChoice.SelectedIndex)?.Lane;
+        int? target = follow ? null : _snapshot?.Enemies.ElementAtOrDefault(TargetChoice.SelectedIndex)?.Lane;
+        _updating = true;
+        try
+        {
+            FollowSelection.IsChecked = follow;
+            if (preview) PreviewTab.IsChecked = true;
+            else LiveTab.IsChecked = true;
+        }
+        finally { _updating = false; }
+        Volatile.Write(ref _selection, new OverlaySelection(actor, target, follow, previous.Revision + 1)
+        {
+            Preview = preview, Plan = plan
+        });
+        lastFocused = null;
+        if (follow) previousPlan = null;
     }
 
     private void ClearSelection()
@@ -306,16 +376,16 @@ public partial class MainWindow : Window
                 _ => "—"
             }),
             new StatRow("ATK", I(unit.Attack), attack),
-            new StatRow("基础 ATK", "—", panel is null ? "—" : I(panel.BaseAttack)),
+            new StatRow("基础 ATK", I(unit.Attack), panel is null ? "—" : I(panel.BaseAttack)),
             new StatRow("暴击原值", Percent(unit.Critical, snapshot.Calculation.CorrectionDivisor), panel is null ? "—" : Percent(panel.Critical, snapshot.Calculation.CorrectionDivisor)),
-            new StatRow("实际暴击率", "—", criticalChance),
-            new StatRow("暴击倍率", "—", criticalDamage),
-            new StatRow("初始 CT", FormatRange(unit.InitialCtMinimum, unit.InitialCtMaximum), "—"),
+            new StatRow("实际暴击率", ProbabilityPercent(unit.Critical, snapshot.Calculation.ProbabilityDivisor), criticalChance),
+            new StatRow("暴击倍率", "×" + ClientStatFormula.BaseCriticalMultiplier.ToString("0.##", CultureInfo.InvariantCulture), criticalDamage),
+            new StatRow("初始 CT", FormatRange(unit.InitialCtMinimum, unit.InitialCtMaximum), "仅开场"),
             new StatRow("行动 CT", FormatRange(unit.CtMinimum, unit.CtMaximum), actionCt),
-            new StatRow("本次已定 CT", "—", I(actor.CurrentSpeed)),
-            new StatRow("距离行动", "—", $"{actor.RemainingNotes} 格"),
-            new StatRow("初始 EX", I(unit.InitialEx), "—"),
-            new StatRow("EX 上限", I(unit.MaxEx), "—"),
+            new StatRow("本次已定 CT", "按次确定", I(actor.CurrentSpeed)),
+            new StatRow("距离行动", "战斗中变化", $"{actor.RemainingNotes} 格"),
+            new StatRow("初始 EX", I(unit.InitialEx), "仅开场"),
+            new StatRow("EX 上限", I(unit.MaxEx), $"{I(snapshot.PlayerTeam.MaxEx)}（队伍主条）"),
             new StatRow("EX 上升", I(unit.ExGain), panel?.ExGain is int exGain ? I(exGain) : "—"),
             new StatRow("重量", I(unit.Weight), panel?.Weight is int weight ? I(weight) : "—")
         };
@@ -330,12 +400,17 @@ public partial class MainWindow : Window
         if (actor.TenkeiState is { Enabled: true } tenkei) stateNotes.Add($"天启 Lv.{tenkei.Level}/{tenkei.MaxLevel}");
         if (actor.Reincarnation is { Enabled: true } reincarnation) stateNotes.Add($"轮回 Lv.{reincarnation.Level}/{reincarnation.Maximum}");
         if (actor.Delusion is { Enabled: true } delusion) stateNotes.Add($"妄想 Lv.{delusion.Level}/{delusion.Maximum}");
+        if (actor.Craving is { Enabled: true } craving) stateNotes.Add($"渴望 Lv.{craving.Level}/{craving.Maximum}");
+        if (actor.ExplosionLevel is int explosion) stateNotes.Add($"爆裂 Lv.{explosion}/{actor.ExplosionMax}");
+        if (actor.HolyBell is { Enabled: true } holyBell) stateNotes.Add($"圣钟 Lv.{holyBell.Level}/{holyBell.Maximum}");
+        if (actor.Renki is int renki) stateNotes.Add($"练气 {renki}/{actor.RenkiMaximum}");
+        if (actor.SumiLevel is int sumi) stateNotes.Add($"墨染 Lv.{sumi}/{actor.SumiMaximum}");
         if (actor.IsMochi) stateNotes.Add($"追加段数 {actor.MochiCount}");
         CharacterState.Text = string.Join(" · ", stateNotes);
 
         var skills = ClientSkillSelection.SelectCurrentExSkills(actor);
         SkillsText.Text = FormatSkill(actor, 1, skills.Ex1) + "\n" + FormatSkill(actor, 2, skills.Ex2);
-        SkillDescriptionText.Text = FormatSkillDescription(1, skills.Ex1) + "\n\n" + FormatSkillDescription(2, skills.Ex2);
+        SkillDescriptionText.Text = string.Join("\n\n", SkillDescriptions(skills, snapshot.Sisters));
         EffectDisplayRow[] effects = view.Effects;
         EffectDisplayRow[] targetEffects = view.TargetEffects;
         if (EffectRows.ItemsSource is not EffectDisplayRow[] previousEffects || !previousEffects.SequenceEqual(effects))
@@ -443,6 +518,10 @@ public partial class MainWindow : Window
                 current.EnemyRecorded > 0 || current.PlayerRecorded > 0))) lines.Add(round.Rumble);
         if (round.Settlement != null) lines.Add(round.Settlement.Describe());
         if (round.WaveResult.Length > 0) lines.Add(round.WaveResult);
+        if (round.RaidLock.Length > 0 && !round.RaidEx.Contains(round.RaidLock, StringComparison.Ordinal))
+            lines.Add("锁血 · " + round.RaidLock);
+        if (round.RaidEx.Length > 0) lines.Add(round.RaidEx);
+        if (round.RaidBreak.Length > 0) lines.Add(round.RaidBreak);
         AddRound("本轮行动", round.Wave, round.Turn, round.Actions);
         if (round.PreviousRound is { } previous)
             AddRound("上一轮行动", previous.Wave, previous.Turn, previous.Actions);
@@ -543,7 +622,8 @@ public partial class MainWindow : Window
         {
             if (overkill)
                 detail += $"\n目标 HP 扣减\n{FullPrediction(hit.TargetHpDamage)}";
-            else if (targetUsesPersonalHp || view.Snapshot.BattleMode == 4)
+            else if (targetUsesPersonalHp || view.Snapshot.BattleMode == 4 ||
+                !view.IsDamageChallenge && !hit.TargetRecordedDamage.Equals(hit.TargetHpDamage))
                 detail += $"\n队伍记录伤害\n{FullPrediction(hit.TargetRecordedDamage)}";
             if (hit.BlockedByBarrier)
             {
@@ -684,8 +764,8 @@ public partial class MainWindow : Window
             string Between(double low, double high) => GroupNumber(low) == GroupNumber(high)
                 ? GroupNumber(low) : $"{GroupNumber(low)}–{GroupNumber(high)}";
             string band = Between(paths.Min(p => p.Expected), paths.Max(p => p.Expected));
-            string plain = Between(paths.Min(p => p.NonCritical.Minimum), paths.Max(p => p.NonCritical.Maximum));
-            string crit = Between(paths.Min(p => p.Critical.Minimum), paths.Max(p => p.Critical.Maximum));
+            string plain = FormatDamageRange(paths.Min(p => p.NonCritical.Minimum), paths.Max(p => p.NonCritical.Maximum));
+            string crit = FormatDamageRange(paths.Min(p => p.Critical.Minimum), paths.Max(p => p.Critical.Maximum));
             if (action.CravingBands is { } bands)
             {
                 string levels = string.Join("\n", paths.Select((p, i) =>
@@ -695,7 +775,8 @@ public partial class MainWindow : Window
             }
             string branchName = action.StatusDependent ? "异常命中分支" : "受击顺序分支";
             string description = action.StatusDependent
-                ? $"异常未命中时的技能期望 {GroupNumber(paths[0].Expected)} · 命中时 {GroupNumber(paths[1].Expected)}"
+                ? $"异常未命中时的技能期望 {GroupNumber(paths[0].Expected)} · 命中时 {GroupNumber(paths[1].Expected)}" +
+                  $"\n异常未命中\n{FullPrediction(paths[0], grouped: grouped)}\n异常命中\n{FullPrediction(paths[1], grouped: grouped)}"
                 : $"各可行顺序的期望范围 {band}。顺序确认后按实际顺序收窄。";
             if (action.StatusDependent && statusHit is bool landed)
             {
@@ -728,8 +809,16 @@ public partial class MainWindow : Window
         {
             bool hasSegmentBranches = sisterAlternatives.Any(branch => branch.RushSisterActivation.HasValue);
             string heading = hasSegmentBranches ? "EX 段间 Sister 分支" : "施放前 Sister 分支";
-            hitFormula = heading + "\n" + string.Join("\n", sisterAlternatives.Select(branch =>
+            // RUSH rolls can share every displayed casting condition. Add
+            // their probability here only, leaving packet amounts separate.
+            var grants = sisterAlternatives.GroupBy(b => new
             {
+                b.SisterName, b.AttackAtExHit, b.AttackAfterCriticalSister, b.AttackAfterSecondCriticalSister,
+                b.SkillMultiplierAtHit, b.SkillHitCount, b.CriticalMultiplierAtExHit, b.RushSisterActivation
+            });
+            hitFormula = heading + "\n" + string.Join("\n", grants.Select(group =>
+            {
+                var branch = group.Key;
                 string trigger = branch.SisterName is { } name ? $"EX 前 Sister {name} 发动" : "EX 前 Sister 未发动";
                 if (hasSegmentBranches)
                 {
@@ -738,11 +827,10 @@ public partial class MainWindow : Window
                         : "EX 伤害段内未触发 Sister";
                     trigger = branch.SisterName is null ? segment : $"{trigger} · {segment}";
                 }
-                string chance = branch.Probability.ToString("0.####%", CultureInfo.InvariantCulture);
+                string chance = group.Sum(b => b.Probability).ToString("0.####%", CultureInfo.InvariantCulture);
                 string branchDetail = $"{trigger} {chance} · {formulaScope} {branch.SkillHitCount} 段";
-                string branchAttack = branch.AttackAfterCriticalSister is int boostedAttack
-                    ? $"{branch.AttackAtExHit}→{boostedAttack}（普攻或 EX 首次暴击发动 Sister，含该次命中）"
-                    : I(branch.AttackAtExHit);
+                string branchAttack = CastAttack(branch.AttackAtExHit, branch.AttackAfterCriticalSister,
+                    branch.AttackAfterSecondCriticalSister);
                 if (!canCritical)
                     return branchDetail;
                 string? segmentStats = FormatRushSegmentStats(branch.RushSisterActivation, branch.SkillHitCount,
@@ -764,12 +852,12 @@ public partial class MainWindow : Window
             string effectNote = action.SkillDamageType switch
             {
                 102 => " · 吸血攻击",
+                123 => $" · 施放开始时练气 {view.Forecast!.Actor.Renki.GetValueOrDefault()}",
                 113 or 114 => " · 过量治疗耗血追加伤害",
                 _ => ""
             };
-            string castAttack = action.AttackAfterCriticalSister is int boostedAttack
-                ? $"{action.AttackAtExHit}→{boostedAttack}（普攻或 EX 首次暴击发动 Sister，含该次命中）"
-                : I(action.AttackAtExHit);
+            string castAttack = CastAttack(action.AttackAtExHit, action.AttackAfterCriticalSister,
+                action.AttackAfterSecondCriticalSister);
             string? segmentStats = FormatRushSegmentStats(action.RushSisterActivation, action.SkillHitCount,
                 action.AttackAtExHit, castAttack, action.CriticalMultiplierAtExHit);
             hitFormula = segmentStats is null
@@ -787,7 +875,8 @@ public partial class MainWindow : Window
             hitFormula = $"{formulaScope} · {targetHp} × {action.SkillMultiplierAtHit.ToString("0.##%", CultureInfo.InvariantCulture)}{timing} · 不可暴击";
         }
 
-        string targets = string.Join("\n", view.Forecast!.Input.Enemies
+        var forecast = view.Forecast!;
+        string targets = string.Join("\n", forecast.Input.Enemies
             .Where(enemy => action.SkillTargets.ContainsKey(enemy.Lane))
             .Select(enemy =>
             {
@@ -797,14 +886,46 @@ public partial class MainWindow : Window
         ClientDamagePrediction total = action.SkillTotal;
         string amountHeading = hasHitOutcome ? QueueDamageLabel + "\n" : "";
         string detail = $"{label} · {action.Skill.Name}{immediateRush}\n{hitFormula}\n{amountHeading}{FullPrediction(total, canCritical, grouped)}";
-        if (view.IsDefeatAttack && view.Forecast?.Target is { NoteBattleMode: 5 } personalTarget)
+        string CastAttack(int initial, int? first, int? second)
+        {
+            if (first is not int boosted) return I(initial);
+            if (second is int twice)
+                return $"{initial}→{boosted}→{twice}（两位 Sister 依次在前两次暴击时发动，含当次命中）";
+            var listeners = view.Forecast!.Input.Sisters.Where(s =>
+                s.Unit.SisterActiveSkills.Any(ClientSisterTriggers.IsFirstCriticalGrant)).ToArray();
+            if (listeners.Length == 1 && (!action.HasNormalPrediction || listeners[0].Gauge < listeners[0].MaxGauge))
+                return $"{initial}→{boosted}（EX 首次暴击发动 Sister {Local(ClientSisterTriggers.SisterName(listeners[0]))}，含该次命中）";
+            return $"{initial}→{boosted}（普攻或 EX 首次暴击发动 Sister，含该次命中）";
+        }
+        if (grouped && canCritical)
+        {
+            detail += "\n全非暴与全暴均为整招合计。各段或各目标可分别暴击，混合实伤可能落在两列之间。";
+            if (action.SelectedHits is { } hits)
+            {
+                string heading = action.WeakGauge != null ? "所选目标逐段试算（按整招全非暴、全暴两种情况）"
+                    : action.AttackAfterCriticalSister.HasValue || sisterAlternatives.Any(s => s.AttackAfterCriticalSister.HasValue)
+                        ? "所选目标逐段伤害（非暴范围含此前暴击触发的增攻）"
+                        : "所选目标逐段伤害";
+                detail += "\n\n" + heading + "\n" + string.Join("\n", hits.Select((hit, index) =>
+                    $"第 {index + 1} 段  非暴 {hit.NonCritical.Minimum:N0}～{hit.NonCritical.Maximum:N0}  暴击 {hit.Critical.Minimum:N0}～{hit.Critical.Maximum:N0}"));
+            }
+        }
+        if (view.IsDefeatAttack && forecast.Target is { NoteBattleMode: 5 } personalTarget)
             detail += $"\n试算帧目标独立 HP {I(personalTarget.Hp)} / {I(personalTarget.MaxHp)}";
-        else if (!view.IsDamageChallenge && view.Forecast is { } forecast)
+        else if (!view.IsDamageChallenge)
             detail += $"\n试算帧目标队伍剩余 HP {I(forecast.Input.EnemyTeam.Hp)} · 实际扣血按游戏结算";
         string note = action.NormalRushOnCritical ? "普攻暴击影响 RUSH · 展开查看两种结果"
             : action.NormalCriticalBranches.HasValue ? "普攻暴击影响 EX 倍率 · 展开查看两种结果"
             : sisterAlternatives.Count > 0 ? "均值含 Sister 发动概率" : "";
-        if (action.WeakGauge is { } weak)
+        if (action.WeakGauge != null && forecast.Input.EnemyTeam is
+            { WeakGauge: { IsWarning: false } gauge, WeakHpState: { MinimumHp: > 0 } floor })
+        {
+            string state = gauge.IsBroken ? "BREAK 中" : "Weak 尚未开启";
+            string lockInfo = $"{state} · 锁血线 {floor.MinimumHp:N0}";
+            note = note.Length == 0 ? lockInfo : $"{note} · {lockInfo}";
+            detail += $"\n\n{lockInfo} · 普攻、EX 与合击共享可扣血量";
+        }
+        else if (action.WeakGauge is { } weak)
         {
             string chance = weak.BreakProbability.ToString("0.####%", CultureInfo.InvariantCulture);
             if (note.Length > 0) note += " · ";
@@ -845,8 +966,21 @@ public partial class MainWindow : Window
         if (activation is not { } rush)
             return null;
         string opening = $"施法 ATK {castAttack} · 暴伤 ×{initialCriticalMultiplier:0.##}";
-        string combined = rush.AttackAfterCriticalSister is int after ? $"（叠加首次暴击支援 {I(after)}）" : "";
-        string boosted = $"施法 ATK {I(rush.Attack)}{combined} · 暴伤 ×{rush.CriticalMultiplier:0.##}";
+        static string Boosted(ClientRushSisterActivation item)
+        {
+            string combined = item.AttackAfterCriticalSister is int after ? $"（叠加首次暴击支援 {I(after)}）" : "";
+            return $"施法 ATK {I(item.Attack)}{combined} · 暴伤 ×{item.CriticalMultiplier:0.##}";
+        }
+        if (rush.Later.Count > 0)
+        {
+            var lines = new List<string> { $"前 {rush.AfterSegment} 段 · {opening}" };
+            foreach (var item in rush.Later.Prepend(rush))
+                lines.Add(item.AfterSegment == hitCount
+                    ? $"末段命中后 Sister {item.SisterName} 发动"
+                    : $"第 {item.AfterSegment + 1} 段起 · Sister {item.SisterName} · {Boosted(item)}");
+            return "\n" + string.Join("\n", lines);
+        }
+        string boosted = Boosted(rush);
         if (rush.TargetLane is int lane)
         {
             string detail = $"\n跨线段及之前 · {opening}"
@@ -952,6 +1086,41 @@ public partial class MainWindow : Window
         return $"{SkillLabel(slot, skill)} · {skill.Name}  Lv.{skill.Level}  基础消耗 {cost}{availability}";
     }
 
+    private static IEnumerable<string> SkillDescriptions((SkillSnapshot? Ex1, SkillSnapshot? Ex2) skills,
+        IReadOnlyList<SisterSnapshot> sisters)
+    {
+        yield return FormatSkillDescription(1, skills.Ex1);
+        yield return FormatSkillDescription(2, skills.Ex2);
+        foreach (var sister in sisters)
+        {
+            string name = Local(ClientSisterTriggers.SisterName(sister));
+            foreach (var active in sister.Unit.SisterActiveSkills)
+                yield return Describe("主动", active);
+            foreach (var support in sister.Unit.SisterSupportSkills)
+                yield return Describe("支援", support);
+            if (sister.GaugeIncreaseRules is { Count: > 0 } rules)
+            {
+                var gains = rules.GroupBy(r => r.Event).Select(group =>
+                {
+                    string action = group.Key switch
+                    {
+                        1 => "普攻", 2 => "EX", 3 => "合击", 4 => "对决获胜", 5 => "受伤",
+                        _ => $"事件 {group.Key}"
+                    };
+                    return action + " +" + FormatRange(group.Sum(r => r.Minimum), group.Sum(r => r.MaximumGain()));
+                });
+                yield return $"Sister {name} · 量表增加\n" + string.Join(" · ", gains);
+            }
+
+            string Describe(string kind, SkillSnapshot skill)
+            {
+                string level = skill.Level > 0 ? $" Lv.{skill.Level}" : "";
+                string description = EffectFormatting.PlainText(skill.Description).Trim();
+                return $"Sister {name} · {kind} · {skill.Name}{level}\n{description}".TrimEnd();
+            }
+        }
+    }
+
     private static string FormatSkillDescription(int slot, SkillSnapshot? skill)
     {
         string description = skill is null ? "" : EffectFormatting.PlainText(skill.Description).Trim();
@@ -987,12 +1156,22 @@ public partial class MainWindow : Window
             NonCriticalScope: grouped ? nonCriticalLabel : "", CriticalScope: grouped ? "全暴" : "");
     }
 
-    private static string FormatDamageRange(ClientDamageBranch branch)
+    private static string FormatDamageRange(ClientDamageBranch branch) =>
+        FormatDamageRange(branch.Minimum, branch.Maximum);
+
+    private static string FormatDamageRange(long minimum, long maximum)
     {
-        string minimum = GroupNumber(branch.Minimum);
-        if (branch.Minimum == branch.Maximum) return minimum;
-        string maximum = GroupNumber(branch.Maximum);
-        return minimum == maximum ? $"{I(branch.Minimum)}–{I(branch.Maximum)}" : $"{minimum}–{maximum}";
+        if (minimum == maximum) return minimum.ToString("N0", CultureInfo.InvariantCulture);
+        return $"{Edge(minimum, false)}–{Edge(maximum, true)}";
+
+        static string Edge(long amount, bool upper)
+        {
+            if (amount < 100_000) return GroupNumber(amount);
+            // Compact ranges must still contain both exact endpoints.
+            decimal tick = amount >= 100_000_000 ? 1_000_000M : 100M;
+            decimal units = amount / tick;
+            return GroupNumber((double)((upper ? Math.Ceiling(units) : Math.Floor(units)) * tick));
+        }
     }
 
     private static string FullPrediction(ClientDamagePrediction prediction, bool canCritical = true, bool grouped = false)

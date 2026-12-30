@@ -34,6 +34,9 @@ public static class ClientWeakGauge
         team.WeakHpState is { DamageBlocked: false } &&
         team.WeakGauge is null or { IsWarning: false, IsBreaking: false };
 
+    internal static bool OnlyActionDebits(WeakGaugeSnapshot gauge) =>
+        gauge.Decreases.Count != 0 && gauge.Decreases.All(r => r.Type is 16 or 17 or 18);
+
     public static WeakGaugeSnapshot FromPhase(WeakGaugePhaseSnapshot phase, int? bossLane, long remaining) => new()
     {
         GaugeId = phase.GaugeId, Value = remaining, Maximum = phase.Maximum!.Value, BossLane = bossLane,

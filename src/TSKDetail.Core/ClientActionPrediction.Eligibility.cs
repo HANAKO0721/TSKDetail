@@ -122,7 +122,7 @@ public sealed partial class ClientActionPrediction
         // The registered ATK rate is already resolved for transformation (386) and stun-count (30036).
         // It lasts until removal even if the gauge or the number of stunned enemies changes.
         // 335 registers the charge already reflected in NoteStatus. It has no separate ATK value.
-        return type is 300 or 301 or 302 or 303 or 304 or 307 or 309 or 310 or 311 or 313 or 314 or 315 or 316 or 317 or 319 or 320 or 321 or 325 or 326 or 327 or 330 or 331 or 335 or 338 or 339 or 340 or 341 or 349 or 350 or 351 or 352 or 353 or 355 or 356 or 357 or 358 or 359 or 360 or 361 or 362 or 363 or 364 or 365 or 366 or 367 or 368 or 369 or 370 or 371 or 372 or 373 or 374 or 375 or 376 or 377 or 378 or 379 or 380 or 381 or 382 or 383 or 384 or 385 or 386 or 388 or 389 or 390 or 391 or 393 or 394 or 398 or 399 or 400 or 401 or 402 or 403 or 404 or 431 or 433 or 434 or 500 or 503 or 507
+        return type is 300 or 301 or 302 or 303 or 304 or 307 or 309 or 310 or 311 or 312 or 313 or 314 or 315 or 316 or 317 or 319 or 320 or 321 or 324 or 325 or 326 or 327 or 330 or 331 or 335 or 338 or 339 or 340 or 341 or 349 or 350 or 351 or 352 or 353 or 355 or 356 or 357 or 358 or 359 or 360 or 361 or 362 or 363 or 364 or 365 or 366 or 367 or 368 or 369 or 370 or 371 or 372 or 373 or 374 or 375 or 376 or 377 or 378 or 379 or 380 or 381 or 382 or 383 or 384 or 385 or 386 or 388 or 389 or 390 or 391 or 393 or 394 or 398 or 399 or 400 or 401 or 402 or 403 or 404 or 431 or 433 or 434 or 449 or 500 or 503 or 507 or 508
             or 717 or 739 or 742 or 755 or 900 or 902 or 918 or 920 or 2000 or 2001 or 2002 or 2012 or 2019 or 2022 or 2023 or 2024 or 5000 or 3000 or 3001 or 3002 or 3003 or 3004 or 30005 or 30006 or 3005 or 3006 or 3012 or 3013 or 3016 or 30000 or 30001 or 30007 or 30008 or 30009 or 30010 or 30011 or 30012 or 30013 or 30014 or 30016 or 30017 or 30019 or 30020 or 30022 or 30023 or 30027 or 30028 or 30034 or 30035 or 30036 or 30037 or 30038 or 30039 or 30040 or 30041 or 30042 or 30043 or 30044 or 30048 or 30049 or 30050 or 30051 or 30052 or 30053 or 30055 or 30056 or 30057 or 30058 or 30059 or 30060 or 30061 or 30062 or 30063 or 30064 or 30065;
     }
 
@@ -130,13 +130,13 @@ public sealed partial class ClientActionPrediction
     {
         return effect.Type switch
         {
-            304 or 309 or 345 or 346 or 352 or 355 or 358 or 724 or 731 or 737 or 741 or 743 or 744 or 748 or 751 or 754 or 757 or 760 or 30022 or 30062 or 30064 or 30065 => effect.Target == 1 && effect.Apply == 0 && effect.ApplyRate == 0,
+            304 or 309 or 345 or 346 or 352 or 355 or 358 or 724 or 731 or 737 or 741 or 743 or 744 or 748 or 751 or 754 or 757 or 760 or 762 or 30022 or 30062 or 30064 or 30065 => effect.Target == 1 && effect.Apply == 0 && effect.ApplyRate == 0,
             // AddKnockBackValue queues the displacement. The current position still drives the packet.
             201 => effect is { Target: 2, Apply: 0, ApplyRate: 0, TimeType: 0, Time: -1, Values.Length: >= 3 }
                 && effect.Values[0] == effect.Values[1] && effect.Values[2] == 1,
             303 or 327 => effect.Target == 3 && effect.Apply == 0 && effect.ApplyRate == 0,
-            // Target 36 chooses the lanes one and three positions away from the caster.
-            335 => effect.Target is 34 or 35 or 36 or 49 && effect.Apply == 0 && effect.ApplyRate == 0
+            // Targets 34–37 cover, respectively, up to one through four lanes on the right.
+            335 => effect.Target is 34 or 35 or 36 or 37 or 49 && effect.Apply == 0 && effect.ApplyRate == 0
                 || (effect.Target, effect.Apply) is (35, 37) or (44, 71),
             302 => (effect.Target, effect.Apply) is (3, 29) or (3, 37) or (25, 0) or (31, 39) or (48, 71) or (50, 0) or (50, 37) or (50, 86) or (54, 0),
             404 => effect.Target == 49 && effect.Apply == 0 && effect.ApplyRate == 0, // Adjacent allies, as chosen by their lane.
@@ -152,5 +152,5 @@ public sealed partial class ClientActionPrediction
             && effect is not { Type: 334 or 345 or 932 or 941, Target: 1, TimeType: 0 }
             && effect is not { Type: 346, Values.Length: >= 3, TimeType: 0 }
             && effect is not { Type: 1003 or 2004, TimeType: 0, Values.Length: > 0 }
-            && (effect.Type is not (300 or 301 or 302 or 303 or 304 or 308 or 318 or 319 or 345 or 354 or 367 or 400 or 401 or 402 or 403 or 404 or 410 or 411 or 413 or 414 or 415 or 416 or 417 or 419 or 420 or 421 or 422 or 425 or 426 or 427 or 428 or 429 or 430 or 432 or 433 or 434 or 435 or 436 or 438 or 439 or 441 or 443 or 445 or 446 or 447 or 500 or 501 or 502 or 503 or 504 or 507 or 508 or 423 or 437 or 440 or >= 903 and <= 915 or 919 or >= 922 and <= 931 or 933 or 935 or 939 or 940 or 941) || effect.TimeType != 0));
+            && (effect.Type is not (300 or 301 or 302 or 303 or 304 or 308 or 318 or 319 or 345 or 354 or 367 or 400 or 401 or 402 or 403 or 404 or 410 or 411 or 413 or 414 or 415 or 416 or 417 or 419 or 420 or 421 or 422 or 425 or 426 or 427 or 428 or 429 or 430 or 432 or 433 or 434 or 435 or 436 or 438 or 439 or 441 or 443 or 445 or 446 or 447 or 449 or 500 or 501 or 502 or 503 or 504 or 507 or 508 or 423 or 437 or 440 or >= 903 and <= 915 or 919 or >= 922 and <= 931 or 933 or 935 or 939 or 940 or 941) || effect.TimeType != 0));
 }

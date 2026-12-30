@@ -2,6 +2,7 @@ namespace TSKDetail.Core;
 
 public static class ClientSisterTriggers
 {
+    private const int AllyActionAfter = 2;
     private const int AllyReceivesEnemyDebuff = 9;
     private const int EnemyStun = 11;
     private const int AllyRushCount = 12;
@@ -177,9 +178,11 @@ public static class ClientSisterTriggers
                         !skill.Effects.Any(e => e.Type is 108 or 113 or 114 or 121 || e.Apply is 2 or 3 or 23 or 24)) &&
                     !actor.ActiveEffects.Any(e => e.Type is 349 or 30060) &&
                     !battle.Sisters.Any(s => s.Unit.SisterActiveSkills.Any(k => k.Trigger?.Type is 8 or 22))) continue;
-                if (trigger == AllyReceivesEnemyDebuff && projectNormal)
+                if (trigger == AllyReceivesEnemyDebuff)
                 {
-                    string? risk = EnemyDebuffRiskDuringNormalAndEx(battle, skill, start, mayGainFromSelfDamage);
+                    if (!projectNormal && !mayGainFromSelfDamage && CanActivateBeforeEx(sister, false) == false)
+                        continue;
+                    string? risk = EnemyDebuffRiskDuringNormalAndEx(battle, actor, skill, start, mayGainFromSelfDamage);
                     if (risk is null)
                         continue;
                     issue = $"Sister {SisterName(sister)} 在本次普通攻击至 EX 间的触发尚待结算（{risk}）";
@@ -214,7 +217,7 @@ public static class ClientSisterTriggers
                         || CanExcludeNormalExTrigger(battle, actor, skill, start, sister, activeSkill.Trigger)))
                     continue;
                 // Arrival, timeline and Rumble triggers precede this action. 2 and 31 run after direct damage.
-                if (trigger is 1 or 2 or 3 or 4 or 5 or EnemyStun or AnyAllyCritical or 21 or 24 or 29 or 30 or 31 or 32 or 34 or 100 or 200 or 201 or 202 or 203)
+                if (trigger is 1 or AllyActionAfter or 3 or 4 or 5 or EnemyStun or AnyAllyCritical or 21 or 24 or 29 or 30 or 31 or 32 or 34 or 100 or 200 or 201 or 202 or 203)
                     continue;
                 if (trigger is 13 or 14 or 15 or 28 or 33 or 35)
                     continue; // EX cost and EX-start triggers are resolved after the normal gauge event.
@@ -226,7 +229,8 @@ public static class ClientSisterTriggers
                 if (activeSkill.Trigger is { Type: AllyRushCount } rushTrigger
                     && (canBoundRush || ReadLeaderSupportRushRange(battle, actor, target, skill, start) is { } range
                         && (!CanReachRushMultiple(rushTrigger, battle.PlayerTeam.Rush, range.Maximum)
-                            || range.Minimum == range.Maximum && IsKnownRushSister(sister, activeSkill))))
+                            || IsKnownRushSister(sister, activeSkill) &&
+                                CanReachRushMultiple(rushTrigger, battle.PlayerTeam.Rush, range.Minimum))))
                     continue;
                 if (trigger == ImmediateEnemyStun && !mayGainFromSelfDamage)
                     continue; // The resolved action can check whether the enemy stun event is reachable.
@@ -273,7 +277,9 @@ public static class ClientSisterTriggers
         ClientActionStart start, SisterSnapshot sister, TriggerDefinition? trigger)
     {
         int divisor = battle.Calculation.CorrectionDivisor;
-        if (trigger?.Values is not { Length: 3 } values || values[0] <= 0 || values[1] != -1 || values[2] != -1
+        // Only the managed command contract identifies all EX gain sources for this exclusion.
+        if (battle.ManagedCaptureSchema != LiveBattleFrame.CurrentSchemaVersion ||
+            trigger?.Values is not { Length: 3 } values || values[0] <= 0 || values[1] != -1 || values[2] != -1
             || divisor <= 0 || battle.Players.Any(ally => ally.ActiveEffects.Any(effect => effect is { Type: 30058, Time: > 0 })))
             return false;
 
@@ -326,16 +332,16 @@ public static class ClientSisterTriggers
             && EnemyReactionRisk(battle, start, mayGainFromSelfDamage) is null;
     }
 
-    private static string? EnemyDebuffRiskDuringNormalAndEx(BattleSnapshot battle, SkillSnapshot skill,
+    private static string? EnemyDebuffRiskDuringNormalAndEx(BattleSnapshot battle, ActorSnapshot actor, SkillSnapshot skill,
         ClientActionStart start, bool mayGainFromSelfDamage) =>
         EnemyReactionRisk(battle, start, mayGainFromSelfDamage, allowOngoingNonReactiveDebuffs: true,
             allowOngoingRushNeutralEffects: true) ??
-        (ClientActionPrediction.IsKnownSupportSkill(skill) || IsDirectOutgoingEx(skill, battle.Calculation.CorrectionDivisor)
+        (ClientActionPrediction.IsKnownSupportSkill(skill) || IsDirectOutgoingEx(actor, skill, battle.Calculation.CorrectionDivisor)
             ? null : "本次 EX 的附加效果尚未排除");
 
-    // 405 in the boss's own Weak skill calls SetForceStun directly. It is
-    // not a new player debuff application or an incoming enemy attack.
-    private static bool CanSeparateWeakResponse(BattleSnapshot battle)
+    // A Weak effect is cast by the boss. Its own speed reduction and stun
+    // cannot dispatch the player's outgoing debuff or ailment events.
+    internal static bool CanSeparateWeakResponse(BattleSnapshot battle)
     {
         var team = battle.EnemyTeam;
         if (ClientWeakGauge.IsBetweenWarnings(team)) return true;
@@ -343,8 +349,32 @@ public static class ClientSisterTriggers
             team.WeakHpState?.DamageBlocked != true) return false;
         var boss = battle.Enemies.FirstOrDefault(e => e.Lane == gauge.BossLane);
         return boss != null && boss.Unit.WeakGaugeSkills.Where(k => k.WeakId == gauge.WeakSkillId)
-            .All(k => k.Effects.All(e => e.Type == 760 || e is { Type: 405, Target: 1 or 3 }));
+            .All(k => k.Effects.All(e => e.Type == 760 || e is { Type: 405, Target: 1 or 3 }
+                or { Type: 402, Target: 1 or 3, TimeType: 0, Time: > 0 }
+                || e is { Type: 404, Target: 4, TimeType: 0, Time: > 0 } && CanSeparateIncomingDebuff(battle)));
     }
+
+    private static bool CanSeparateIncomingDebuff(BattleSnapshot battle)
+    {
+        foreach (var sister in battle.Sisters)
+        {
+            if (CanActivateBeforeEx(sister, true) == false) continue;
+            foreach (var skill in sister.Unit.SisterActiveSkills.Where(s => s.Trigger?.Type == AllyReceivesEnemyDebuff))
+            {
+                // Removing an older attack penalty could change the current EX.
+                // Defer that case until the actual cleanse is visible.
+                if (skill.Effects.Count == 0 || skill.Effects.Any(e =>
+                        !IsSingleCleanse(e) && e is not { Type: 304, Target: 3, Apply: 0 }) ||
+                    skill.Effects.Any(IsSingleCleanse) &&
+                        battle.Players.Any(p => p.ActiveEffects.Any(ClientActionPrediction.CanCleanse)))
+                    return false;
+            }
+        }
+        return true;
+    }
+
+    internal static bool IsSingleCleanse(SkillEffectDefinition e) =>
+        e is { Type: 700, Target: 3, Apply: 0, Values.Length: >= 2 } && e.Values[0] == 1 && e.Values[1] == 1;
 
     private static string? EnemyReactionRisk(BattleSnapshot battle, ClientActionStart start, bool mayGainFromSelfDamage,
         bool allowOngoingNonReactiveDebuffs = false,
@@ -354,7 +384,9 @@ public static class ClientSisterTriggers
             return "当前战斗模式的敌方反应尚未排除";
         // A command forecast chooses the arriving actor as leader. The leader resolves normal and
         // EX before the other arrivals attack and before the closing Unison attack.
-        if (start != ClientActionStart.CommandBeforeNormal && battle.Command.ArrivalLanes is not { Count: 1 })
+        // Once EX is bound the acting member and all effects from its normal
+        // are already known, even during a multi-member action.
+        if (start == ClientActionStart.NativeBeforeNormalSettlement && battle.Command.ArrivalLanes is not { Count: 1 })
             return "领队与随员的当前结算顺序尚未取得";
         if (mayGainFromSelfDamage)
             return "本次 EX 可能扣减己方 HP";
@@ -386,6 +418,7 @@ public static class ClientSisterTriggers
     private static bool EnemyCanRespond(SkillSnapshot ability) => ability.Trigger?.Type switch
     {
         1 or 7 or 8 or 10 or 18 or 19 or 24 => false,
+        25 => !ClientActionPrediction.MovesSelfAfterStun(ability),
         2 or 6 or 11 or 12 or 13 or 23 => ability.Effects.Any(e => e.Type is not (300 or 302 or 303 or 304 or 334 or 345 or 1003 or 2004)),
         _ => true
     };
@@ -394,6 +427,8 @@ public static class ClientSisterTriggers
         // The registered effects modify stats or recovery in the existing calculation.
         // They do not dispatch more hits during the player's one normal and support EX.
         => effect is { Type: 334 or 345 or 932 or 941 or 1003 or 2004, Target: 1 or 3 }
+            or { Type: 909, Target: 1, Trigger: 1 or 18, TimeType: 0, Time: > 0 }
+            or { Type: 915, TimeType: 0, Trigger: 0 or 1 or 18 }
             or { Type: 922 or 923 or 924 or 928 or 930 or 931 or 939, Target: 1, TimeType: 0 }
             || effect is { TimeType: 0, Time: > 0, Trigger: 0 }
             && (ClientDamageCorrections.IsVulnerabilityRate(effect.Type)
@@ -411,9 +446,9 @@ public static class ClientSisterTriggers
             && effect.Values[0] == 1;
 
     internal static IEnumerable<SkillEffectDefinition> EffectsBeforeCounter(SkillSnapshot skill)
-        // The verified 356 marker arms the suffix for a later received attack.
+        // The verified 356/359/395/2016/761 markers arm their deferred suffix and stop SetSkillEffect.
         => skill.Effects.TakeWhile(effect => effect is not
-            { Type: 356 or 359 or 395 or 2016, Target: 1, Apply: 0, ApplyRate: 0 });
+            ({ Type: 356 or 359 or 395 or 2016, Target: 1, Apply: 0, ApplyRate: 0 } or { Type: 761 }));
 
     private static bool IsAlliedSupportOverwrite(SkillEffectDefinition effect, SkillSnapshot skill)
     {
@@ -426,8 +461,8 @@ public static class ClientSisterTriggers
     }
 
     private static bool IsOwnDeferredCounterFlag(ActorSnapshot actor, EffectSnapshot effect)
-        // 359 responds to an incoming hit. 30022 responds to a different ally's EX.
-        => effect is { Type: 359 or 30022, Target: 1, Apply: 0, ApplyRate: 0, TimeType: 0, Time: > 0, Trigger: 0 }
+        // 356 and 359 respond to an incoming hit. 30022 responds to a different ally's EX.
+        => effect is { Type: 356 or 359 or 30022, Target: 1, Apply: 0, ApplyRate: 0, TimeType: 0, Time: > 0, Trigger: 0 }
             && effect.SourceLane == actor.Lane && effect.SourceUnitId == actor.Unit.Id;
 
     private static bool HasOtherAllyExCounter(BattleSnapshot battle, ActorSnapshot actor)
@@ -490,7 +525,7 @@ public static class ClientSisterTriggers
 
     private static bool HasUnopposedCommand(BattleSnapshot battle, ActorSnapshot actor, ClientActionStart start,
         bool mayGainFromSelfDamage, bool allowOngoingRushNeutralEffects = false) =>
-        start == ClientActionStart.CommandBeforeNormal && battle.ManagedCaptureSchema == LiveBattleFrame.CurrentSchemaVersion
+        start == ClientActionStart.CommandBeforeNormal
         && battle.Command.ArrivalLanes?.Contains(actor.Lane) == true
         && EnemyReactionRisk(battle, start, mayGainFromSelfDamage, allowOngoingNonReactiveDebuffs: true,
             allowOngoingRushNeutralEffects: allowOngoingRushNeutralEffects) is null
@@ -503,8 +538,10 @@ public static class ClientSisterTriggers
     {
         if (active.Trigger is not { Values.Length: > 0 } trigger || selfDamage ||
             active.Effects.Count == 0 || active.Effects.Any(e => e.Type is not (300 or 331 or 362 or 389 or 404 or 705)) ||
-            !HasUnopposedCommand(battle, actor, start, false, allowOngoingRushNeutralEffects: true) ||
-            !NormalHasNoEnemyDebuffSource(battle, actor, allowKnownRegisteredEffects: true) ||
+            (start == ClientActionStart.BeforeEx
+                ? EnemyReactionRisk(battle, start, false, allowOngoingNonReactiveDebuffs: true, allowOngoingRushNeutralEffects: true) != null
+                : !HasUnopposedCommand(battle, actor, start, false, allowOngoingRushNeutralEffects: true) ||
+                  !NormalHasNoEnemyDebuffSource(battle, actor, allowKnownRegisteredEffects: true)) ||
             battle.Players.Any(p => p.ActiveEffects.Any(e => e.Type is 356 or 359 or 395 or 2016 or 30022))) return false;
 
         bool Relevant(SkillEffectDefinition e) => e.Type switch
@@ -531,9 +568,9 @@ public static class ClientSisterTriggers
                 if (!hit && trigger.Type == EnemyReceivesAllyStatus && trigger.Values[0] == 0) return false;
                 application = true;
             }
-            else if (e.Type is not (200 or 201 or 300 or 301 or 302 or 303 or 310 or 331 or 335 or 338 or 339 or 357 or 358
-                or 360 or 362 or 363 or 367 or 380 or 389 or 391 or 402 or 404 or 410 or 420 or 500 or 501 or 502 or 503 or 504 or 507 or 508
-                or 601 or 608 or 702 or 703 or 705 or 707 or 709)) return false;
+            else if (e.Type is not (200 or 201 or 202 or 300 or 301 or 302 or 303 or 304 or 307 or 308 or 309 or 310 or 320 or 331 or 335 or 338 or 339 or 340 or 357 or 358
+                or 360 or 362 or 363 or 367 or 380 or 389 or 391 or 402 or 404 or 410 or 411 or 420 or 500 or 501 or 502 or 503 or 504 or 507 or 508
+                or 601 or 608 or 702 or 703 or 705 or 707 or 709 or 743 or 30013)) return false;
         }
         return true;
     }
@@ -639,11 +676,10 @@ public static class ClientSisterTriggers
         !battle.Enemies.Any(p => p.ActiveEffects.Any(e => ClientActionPrediction.HasUnresolvedHitTrigger(e) || e.Type is 306 or 307 or 331) ||
             p.QueuedEffects.Count > 0 || p.Unit.EnemySkills.Any(k => EnemyCanRespond(k) && k.Effects.Any(IsEnemyDebuff))) &&
         !battle.Sisters.Any(s => s.Unit.SisterActiveSkills.Any(k => k.Trigger?.Type == ImmediateEnemyStun && !IsGaugeBreakAttackGrant(k))) &&
-        (start == ClientActionStart.BeforeEx || !battle.Players.Any(HasPendingAllyReaction)) &&
-        !battle.Sisters.Any(s => CanActivateBeforeEx(s, start == ClientActionStart.CommandBeforeNormal) != false &&
-            s.Unit.SisterActiveSkills.Any(k => k.Trigger?.Type is not (EnemyReceivesAllyDebuff or EnemyReceivesAllyStatus)
-                && k.Effects.Any(IsEnemyDebuff)));
+        (start == ClientActionStart.BeforeEx || !battle.Players.Any(HasPendingAllyReaction));
 
+    // A Sister's own ExecuteActiveSkill does not call CheckSkillAfterSisterSkill.
+    // Its 4xx effects still apply, but do not dispatch another 25 or 26.
     // Check effect order once, independently of the cast's name or the positions
     // of unrelated buffs. Only the successfully resolved prefix can boost the hit.
     private static bool TryDebuffWindow(BattleSnapshot battle, SkillSnapshot skill,
@@ -711,20 +747,27 @@ public static class ClientSisterTriggers
         return hitIndex >= 0;
     }
 
-    private static bool IsDirectOutgoingEx(SkillSnapshot skill, int fraction) =>
-        skill.Effects.Count(effect => effect.Type is 100 or 101 or 108) == 1
+    private static bool IsDirectOutgoingEx(ActorSnapshot actor, SkillSnapshot skill, int fraction) =>
+        ClientActionPrediction.CurrentDamageEffects(actor, skill, fraction).Count() == 1
         && skill.Effects.All(effect => (effect.Type, effect.Target) switch
         {
-            (100 or 101 or 108, 2 or 4) or (100 or 101, 21) => effect is { Apply: 0, ApplyRate: 0, Values.Length: >= 3 },
+            (100 or 101 or 108 or 123, 2 or 4) or (100 or 101, 21) or (111, 4) => effect is { Apply: 0, ApplyRate: 0, Values.Length: >= 3 }
+                || effect is { Type: 100, Values.Length: >= 3 } && ClientActionPrediction.IsFormCondition(effect, fraction),
+            (715, 2) or (405, 21) => ClientActionPrediction.IsFormCondition(effect, fraction),
+            (402, 1) => effect is { Apply: 0, ApplyRate: 0, TimeType: 0, Time: > 0 },
             (300 or 301 or 302 or 338 or 339 or 340 or 391 or 705 or 760, 1 or 3 or 31 or 47 or 48 or 49 or 50 or 56) => true,
+            // An allied ATK multiplier, an outgoing vulnerability and a RUSH
+            // price rule do not apply an enemy-origin debuff to a player.
+            (362, 50) or (420, 4) => effect.Apply is 0 or 86,
+            (743, 1) => true,
             (357 or 363 or 367 or 30013 or 30044, 1) or (357, 55) =>
                 effect is { Apply: 0, ApplyRate: 0, TimeType: 0, Time: > 0 },
             (367, 49) => effect is { Apply: 57, TimeType: 0, Time: > 0 } && effect.ApplyRate >= fraction,
             // The HP condition replaces the selected enemy's damage multiplier.
             (703, 2) => effect.Apply == 5 && ClientActionPrediction.IsSupportedOverwrite(effect, skill.Effects, fraction)
                 && skill.Effects[effect.Values[3] - 1] is { Type: 100, Target: 2 },
-            (707, 1) => effect.Apply == 32
-                && skill.Effects.ElementAtOrDefault(effect.Values.ElementAtOrDefault(3) - 1) is { Type: 357, Target: 1 }
+            (707, 1) => effect.Apply is 32 or 86
+                && skill.Effects.ElementAtOrDefault(effect.Values.ElementAtOrDefault(3) - 1) is { Type: 357 or 30013, Target: 1 }
                 && ClientActionPrediction.IsSupportedOverwrite(effect, skill.Effects, fraction),
             (705, 35) => effect is { Apply: 0, ApplyRate: 0 }, // Only the caster's two right-hand allies.
             (443, 2) => effect is { Apply: 0, ApplyRate: 0, TimeType: 0, Time: > 0 },
@@ -812,7 +855,7 @@ public static class ClientSisterTriggers
                 bool? applies = designation.Values.Length < 2 ? null
                     : (designation.Values[0] > 0
                         ? ClientAttributeFormula.MatchesActorAttribute(actor, designation.Values[0], false) : false)
-                        | (designation.Values[1] > 0 && actor.Unit.AttackKind == designation.Values[1]);
+                        | (designation.Values[1] > 0 && ClientFieldEffects.MatchesAttackKind(actor, designation.Values[1]));
                 if (!applies.HasValue)
                 {
                     issue = $"Sister {SisterName(sister)} 的施放者属性或攻击种类尚未取得";
@@ -868,7 +911,7 @@ public static class ClientSisterTriggers
         foreach (var rule in rules)
         {
             var next = new Dictionary<int, double>();
-            int width = Math.Max(1, rule.MaximumExclusive - rule.Minimum);
+            int width = rule.MaximumGain() - rule.Minimum + 1;
             foreach (var entry in mass)
                 for (int offset = 0; offset < width; offset++)
                 {
@@ -985,44 +1028,68 @@ public static class ClientSisterTriggers
                 issue = $"Sister {SisterName(sister)} 的强制眩晕触发取决于普攻回能";
                 return false;
             }
-            if (!IsStunStatGrant(skill))
-            {
-                issue = $"Sister {SisterName(sister)} 在本次敌方眩晕时的效果尚待结算";
-                return false;
-            }
-
-            var matched = new List<EffectSnapshot>();
-            ActorSnapshot? source = battle.Players.FirstOrDefault();
-            foreach (SkillEffectDefinition effect in skill.Effects)
-            {
-                if (effect is { Type: 404, Target: 4 })
-                {
-                    matched.Add(ProjectStatEffect(effect, source?.Unit.Id, source?.Lane));
-                    continue;
-                }
-                bool? applies = ClientActionPrediction.AppliesToAttacker(battle.Players, actor, actor.ActiveEffects,
-                    effect, battle.Calculation.CorrectionDivisor, actor.NoteStatus);
-                if (!applies.HasValue)
-                {
-                    issue = $"Sister {SisterName(sister)} 的目标属性尚未取得";
-                    return false;
-                }
-                if (applies.Value)
-                    matched.Add(ProjectStatEffect(effect, source?.Unit.Id, source?.Lane,
-                        effect.Type == 30036 ? StunAttackRate(battle, effect, newlyStunnedLanes) : effect.Values[0]));
-            }
-            buffs = matched;
             activated = sister;
-            return true;
+            return TryReadStunGrants(battle, actor, newlyStunnedLanes, sister, skill, out buffs, out issue);
         }
         return true;
+    }
+
+    internal static bool TryReadStunGrants(BattleSnapshot battle, ActorSnapshot actor,
+        IReadOnlyCollection<int>? newlyStunnedLanes, SisterSnapshot sister, SkillSnapshot skill,
+        out IReadOnlyList<EffectSnapshot> buffs, out string issue)
+    {
+        buffs = Array.Empty<EffectSnapshot>();
+        issue = "";
+        if (!IsStunStatGrant(skill))
+        {
+            issue = $"Sister {SisterName(sister)} 在本次敌方眩晕时的效果尚待结算";
+            return false;
+        }
+
+        var matched = new List<EffectSnapshot>();
+        ActorSnapshot? source = battle.Players.FirstOrDefault();
+        foreach (SkillEffectDefinition effect in skill.Effects)
+        {
+            if (effect is { Type: 404, Target: 4 })
+            {
+                matched.Add(ProjectStatEffect(effect, source?.Unit.Id, source?.Lane));
+                continue;
+            }
+            bool? applies = ClientActionPrediction.AppliesToAttacker(battle.Players, actor, actor.ActiveEffects,
+                effect, battle.Calculation.CorrectionDivisor, actor.NoteStatus);
+            if (!applies.HasValue)
+            {
+                issue = $"Sister {SisterName(sister)} 的目标属性尚未取得";
+                return false;
+            }
+            if (applies.Value)
+                matched.Add(ProjectStatEffect(effect, source?.Unit.Id, source?.Lane,
+                    effect.Type == 30036 ? StunAttackRate(battle, effect, newlyStunnedLanes) : effect.Values[0]));
+        }
+        buffs = matched;
+        return true;
+    }
+
+    // AddRushCount visits each integer. At the same value the party order
+    // picks one Sister, but another full gauge may trigger at a later value.
+    internal static int NextRushEvent(BattleSnapshot battle, int start, int end)
+    {
+        foreach (var sister in battle.Sisters)
+            foreach (var skill in sister.Unit.SisterActiveSkills)
+                if (skill.Trigger is { Type: AllyRushCount, Values.Length: > 0 } trigger && trigger.Values[0] > 0)
+                {
+                    int interval = trigger.Values[0];
+                    end = Math.Min(end, start + interval - start % interval);
+                }
+        return end;
     }
 
     internal static bool TryProjectRushBuffs(BattleSnapshot battle, ActorSnapshot actor, int startingRush, int minimumRush, int maximumRush,
         out IReadOnlyList<EffectSnapshot> buffs, out SisterSnapshot? activated, out int? resolvedEvent,
         out (SisterSnapshot? Sister, double Probability) uncertainReadiness,
         out string issue, bool resolveKnownSingleEvent = false, bool afterNormalGaugeGain = false,
-        SisterSnapshot? spentOnNormalRush = null, IReadOnlyDictionary<SisterSnapshot, bool>? assumedReadiness = null)
+        SisterSnapshot? spentOnNormalRush = null, IReadOnlyDictionary<SisterSnapshot, bool>? assumedReadiness = null,
+        IReadOnlyList<SisterSnapshot>? spentDuringEx = null)
     {
         buffs = Array.Empty<EffectSnapshot>();
         activated = null;
@@ -1034,6 +1101,7 @@ public static class ClientSisterTriggers
 
         foreach (SisterSnapshot sister in battle.Sisters)
         {
+            if (spentDuringEx?.Contains(sister) == true) continue;
             SkillSnapshot? skill = sister.Unit.SisterActiveSkills.FirstOrDefault(candidate =>
                 candidate.Trigger is { Type: AllyRushCount } trigger && CanReachRushMultiple(trigger, startingRush, maximumRush));
             if (skill is null)
@@ -1059,7 +1127,7 @@ public static class ClientSisterTriggers
             int knownThreshold = startingRush + interval - startingRush % interval;
             bool selectedKnown = resolveKnownSingleEvent && minimumRush >= knownThreshold && activated is null
                 && IsKnownRushSister(sister, skill)
-                && !CanReachOtherRushEvent(battle, startingRush, maximumRush, knownThreshold,
+                && !CanReachOtherRushEvent(battle, sister, startingRush, maximumRush, knownThreshold,
                     afterNormalGaugeGain, spentOnNormalRush, assumedReadiness);
             if (afterNormalGaugeGain && !ready.HasValue)
             {
@@ -1173,11 +1241,14 @@ public static class ClientSisterTriggers
         return false;
     }
 
-    private static bool CanReachOtherRushEvent(BattleSnapshot battle, int start, int maximum, int selectedRush,
+    private static bool CanReachOtherRushEvent(BattleSnapshot battle, SisterSnapshot selected, int start, int maximum, int selectedRush,
         bool afterNormalGaugeGain, SisterSnapshot? spentOnNormalRush, IReadOnlyDictionary<SisterSnapshot, bool>? assumedReadiness)
     {
         foreach (SisterSnapshot sister in battle.Sisters)
         {
+            // A known stat grant consumes its entire gauge on the first crossing.
+            // The next gauge gain is after this RUSH sequence, even in a multi-hit EX.
+            if (ReferenceEquals(sister, selected)) continue;
             foreach (SkillSnapshot skill in sister.Unit.SisterActiveSkills)
             {
                 if (skill.Trigger is not { Type: AllyRushCount } trigger)
@@ -1205,8 +1276,8 @@ public static class ClientSisterTriggers
     internal static bool TryExcludeSkillActivation(BattleSnapshot battle, SisterSnapshot? activatedOnCritical, SisterSnapshot? activatedOnStun,
         bool exCanCritical, bool enemyStunPossible, bool immediateEnemyStunPossible, out string issue, SisterSnapshot? conditionalCritical = null,
         (int MinimumAfterNormal, int MaximumAfterSkill)? exRush = null, SisterSnapshot? activatedBeforeExRush = null,
-        bool projectNormal = true, SisterSnapshot? projectedExRush = null, int? resolvedExRushEvent = null,
-        IReadOnlyDictionary<SisterSnapshot, bool>? assumedReadiness = null)
+        bool projectNormal = true, IReadOnlyList<SisterSnapshot>? projectedExRush = null, int? resolvedExRushEvent = null,
+        IReadOnlyDictionary<SisterSnapshot, bool>? assumedReadiness = null, SisterSnapshot? secondCritical = null)
     {
         issue = "";
         foreach (SisterSnapshot sister in battle.Sisters)
@@ -1215,10 +1286,11 @@ public static class ClientSisterTriggers
                 && sister.Unit.SisterActiveSkills.Any(candidate => candidate.Trigger?.Type == ImmediateEnemyStun);
             bool onEnemyStun = onImmediateEnemyStun || enemyStunPossible
                 && sister.Unit.SisterActiveSkills.Any(candidate => candidate.Trigger?.Type == EnemyStun);
-            bool onExCritical = exCanCritical && !ReferenceEquals(sister, conditionalCritical)
+            bool onExCritical = exCanCritical && !ReferenceEquals(sister, conditionalCritical) && !ReferenceEquals(sister, secondCritical)
                 && !(assumedReadiness?.TryGetValue(sister, out bool afterGain) == true && !afterGain)
                 && sister.Unit.SisterActiveSkills.Any(candidate => candidate.Trigger?.Type == AnyAllyCritical);
-            bool onRush = !ReferenceEquals(projectedExRush, sister)
+            bool onRush = projectedExRush?.Contains(sister) != true
+                && !(assumedReadiness?.TryGetValue(sister, out bool rushReady) == true && !rushReady)
                 && exRush is { } bounds && bounds.MaximumAfterSkill > bounds.MinimumAfterNormal
                 && sister.Unit.SisterActiveSkills.Any(candidate => candidate.Trigger is { Type: AllyRushCount } trigger
                     && CanReachRushMultiple(trigger, bounds.MinimumAfterNormal, bounds.MaximumAfterSkill, resolvedExRushEvent));

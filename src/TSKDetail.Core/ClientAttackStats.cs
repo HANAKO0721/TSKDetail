@@ -40,7 +40,7 @@ internal readonly struct ClientAttackStats
         if (divisor <= 0) { issue = "战斗参数尚未取得"; return false; }
         if (!ClientFieldEffects.TryGetApplicableFields(battle, actor, player, PanelFields, out var fields, out issue))
             return false;
-        int attack = ClientStatFormula.CalculateBaseAttack(actor, divisor, BaseRate(fields));
+        int attack = actor.ObservedPanel?.BaseAttack ?? ClientStatFormula.CalculateBaseAttack(actor, divisor, BaseRate(fields));
         int reference = 0, missing = 0;
         foreach (var effect in actor.ActiveEffects)
         {
@@ -70,8 +70,9 @@ internal readonly struct ClientAttackStats
     }
 
     internal int Attack(ActorSnapshot actor, IReadOnlyDictionary<int, string> names, int extra = 0) =>
+        extra == 0 && actor.ObservedPanel is { } panel ? panel.Attack :
         ClientStatFormula.CalculateEffectiveAttack(actor, BaseAttack, divisor, names, chargeRate, reference, missingHp, extra);
 
     internal int Critical(ActorSnapshot actor, IReadOnlyDictionary<int, string> names, int extra = 0) =>
-        noCritical ? 0 : ClientStatFormula.CalculateCriticalRate(actor, names, criticalRate, false) + extra;
+        noCritical ? 0 : (actor.ObservedPanel?.Critical ?? ClientStatFormula.CalculateCriticalRate(actor, names, criticalRate, false)) + extra;
 }

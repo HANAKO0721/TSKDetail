@@ -5,6 +5,13 @@ public sealed partial class ClientActionPrediction
     private static bool TryGetDamageSeries(SkillEffectDefinition effect, int beforeRush, int divisor,
         ActorSnapshot attacker, int executionSlot, TeamSnapshot attackingTeam, int spentEx, out ClientSkillHitSeries series)
     {
+        if (effect.Type == 123)
+        {
+            // SkillAttackRenki multiplies the raw integer rate before BattleRate.
+            series = new ClientSkillHitSeries(1,
+                ClientSkillContext.RenkiMultiplier(attacker, effect.Values[0], divisor));
+            return true;
+        }
         if (effect.Type is 119 or 122)
             return ClientVariableDamageFormula.TryCalculateCountParameters(effect, divisor, attacker, executionSlot, out series);
         if (effect.Type is 107 or 109 or 117 or 118 or 120)
@@ -127,14 +134,15 @@ public sealed partial class ClientActionPrediction
     private static ClientDamageCorrections? ResolveCorrections(
         BattleSnapshot battle, ActorSnapshot actor, ActorSnapshot target, int attackKind,
         IReadOnlyDictionary<int, string> effectTypeNames, out string issue, bool applyDamageFloor = false,
-        TeamSnapshot? defendingTeamAtHit = null, int additionalStunRate = 0, int targetCount = 1)
+        TeamSnapshot? defendingTeamAtHit = null, int additionalStunRate = 0, int targetCount = 1,
+        IReadOnlyList<ActorSnapshot>? unisonMembers = null)
     {
         issue = "";
-        if (!applyDamageFloor && target.StunWt == 0 && target.ActiveEffects.Count == 0
+        if (!applyDamageFloor && battle.Calculation.BoostRate <= 1 && target.StunWt == 0 && target.ActiveEffects.Count == 0
             && (defendingTeamAtHit ?? battle.EnemyTeam).HasFlameWorld == false && battle.FieldEffects?.Count == 0)
             return null;
         return ClientDamageCorrections.TryPrepare(battle, actor, target, attackKind, true, effectTypeNames,
-            out ClientDamageCorrections corrections, out issue, defendingTeamAtHit, additionalStunRate, targetCount) ? corrections : null;
+            out ClientDamageCorrections corrections, out issue, defendingTeamAtHit, additionalStunRate, targetCount, unisonMembers) ? corrections : null;
     }
 
     private static ClientDamagePrediction PredictHit(ClientDamageInput input, ClientDamageCorrections? corrections,
@@ -165,6 +173,89 @@ public sealed partial class ClientActionPrediction
         }
     }
 
+    // Two full type-17 Sisters dispatch in party order, one per critical.
+    // The normal may have consumed the first gauge. For k preceding EX packets
+    // only the probabilities of zero and one critical are needed.
+    private static ClientDamagePrediction TwoCriticalPacket(ClientDamagePrediction plain,
+        ClientDamagePrediction first, ClientDamagePrediction both, double rate, double normalRate,
+        int segment, int position, int width, int? selected, out ClientDamagePrediction detail)
+    {
+        int prior = segment * width + position;
+        double miss = 1 - rate;
+        double chance = rate;
+        double zero, one;
+        if (selected is int chosen && rate < 1)
+        {
+            // A selected preview segment makes all its recipients critical.
+            if (chosen < 1 || segment + 1 < chosen)
+            {
+                zero = 1;
+                one = chance = 0;
+            }
+            else if (segment + 1 == chosen)
+            {
+                zero = position == 0 ? 1 : 0;
+                one = position == 1 ? 1 : 0;
+                chance = 1;
+            }
+            else
+            {
+                zero = 0;
+                one = width == 1 ? Math.Pow(miss, segment - chosen) : 0;
+            }
+        }
+        else
+        {
+            double noExCritical = Math.Pow(miss, prior);
+            zero = (1 - normalRate) * noExCritical;
+            one = normalRate * noExCritical;
+            if (prior > 0) one += (1 - normalRate) * prior * rate * Math.Pow(miss, prior - 1);
+        }
+        double two = prior == 0 || prior == 1 && normalRate == 0 ? 0 : Math.Max(0, 1 - zero - one);
+        var non = plain.NonCritical;
+        if (one > 0) non = zero == 0 ? first.NonCritical :
+            MixDamageBranches(non, first.NonCritical, one / (zero + one));
+        if (two > 0) non = zero + one == 0 ? both.NonCritical :
+            MixDamageBranches(non, both.NonCritical, two);
+        var crit = zero == 0 ? both.Critical : one + two == 0 ? first.Critical :
+            MixDamageBranches(first.Critical, both.Critical, one + two);
+        double mean = (1 - chance) * non.Mean + chance * crit.Mean;
+        detail = new(non, crit, mean);
+
+        // The all-noncritical and all-critical references keep consistent
+        // histories. Different per-hit extrema need not occur on the same path.
+        var allPlain = normalRate == 0 ? plain.NonCritical :
+            MixDamageBranches(plain.NonCritical, first.NonCritical, normalRate);
+        var allCrit = prior > 0 ? both.Critical : normalRate == 0 ? first.Critical :
+            MixDamageBranches(first.Critical, both.Critical, normalRate);
+        return new(allPlain, allCrit, mean);
+    }
+
+    private static IReadOnlyList<ClientDamagePrediction> CriticalOrderTotals(int[] lanes, int? firstLane,
+        Dictionary<int, ClientDamagePrediction[]> byPosition)
+    {
+        // Only needed before the client binds a nonuniform area order (at most five Notes).
+        var totals = new List<ClientDamagePrediction>();
+        void Add(int index, int used, ClientDamagePrediction total)
+        {
+            if (index == lanes.Length)
+            {
+                totals.Add(total);
+                return;
+            }
+            for (int i = 0; i < lanes.Length; i++)
+            {
+                if ((used & 1 << i) != 0 || index == 0 && firstLane.HasValue && firstLane != lanes[i]) continue;
+                Add(index + 1, used | 1 << i, AddDamage(total, byPosition[lanes[i]][index]));
+            }
+        }
+        Add(0, 0, default);
+        if (totals.All(t => Math.Abs(t.Expected - totals[0].Expected) < 1e-6 &&
+            t.Critical.Minimum == totals[0].Critical.Minimum && t.Critical.Maximum == totals[0].Critical.Maximum))
+            return Array.Empty<ClientDamagePrediction>();
+        return totals;
+    }
+
     private static (ClientDamagePrediction Damage, ClientDamagePrediction Reflection, ClientDamagePrediction Hp)? PredictSeries(
         BattleSnapshot battle, ActorSnapshot actor, ClientDamageInput first, int compatibility,
         int enemyRushBaseline, int initialRush, int firstRush, int hitCount, bool gainsRush, int rushStep, int? brandLevel,
@@ -172,7 +263,9 @@ public sealed partial class ClientActionPrediction
         (int Attack, double TriggeredProbability)? readyCritical, ActorSnapshot? blockingAuraTarget = null,
         ClientRushSisterActivation? afterRushActivation = null, IReadOnlyList<EffectSnapshot>? reactions = null,
         bool heal = false, IReadOnlyDictionary<float, double>? actionRates = null, bool criticalRush = false,
-        int criticalStride = 1, long availableShield = 0, int reflectionsPerGroup = 0, int earlierTargets = 0)
+        int criticalStride = 1, long availableShield = 0, int reflectionsPerGroup = 0, int earlierTargets = 0,
+        ClientDamagePrediction[]? selectedHits = null, int? secondCriticalAttack = null,
+        ClientDamagePrediction[]? atPosition = null)
     {
         issue = "";
         if (hitCount == 0)
@@ -180,9 +273,10 @@ public sealed partial class ClientActionPrediction
         ClientDamagePrediction reflected = default, hp = default;
         bool maySkipRush = false;
         double triggeredProbability = readyCritical?.TriggeredProbability ?? 0d;
-        int packet = 0;
+        var ordinaryHits = readyCritical.HasValue ? null : selectedHits;
         double criticalProbability = Math.Clamp(first.CriticalRate, 0, first.BattleRateFraction) / (double)first.BattleRateFraction;
         double groupMiss = Math.Pow(1 - criticalProbability, criticalStride);
+        double earlierMiss = earlierTargets == 0 ? 1 : Math.Pow(1 - criticalProbability, earlierTargets);
         if (criticalRush && hitCount > 1 && gainsRush)
         {
             if (afterRushActivation != null)
@@ -195,6 +289,7 @@ public sealed partial class ClientActionPrediction
             return gated.HasValue ? (gated.Value, default, gated.Value) : null;
         }
         ClientDamagePrediction firstDamage = PredictPacket(first, firstRush, 0);
+        if (ordinaryHits != null) ordinaryHits[0] = firstDamage;
         ClientDamagePrediction total = firstDamage;
         if (hitCount == 1 && !afterRushActivation.HasValue)
             return (total, reflected, hp);
@@ -205,7 +300,10 @@ public sealed partial class ClientActionPrediction
         {
             if (!gainsRush)
             {
-                total = AddDamage(total, reactions == null && readyCritical is null && corrections?.ChangesWithIndex != true ? firstDamage : PredictPacket(first, firstRush, index));
+                var repeated = reactions == null && readyCritical is null && corrections?.ChangesWithIndex != true
+                    ? firstDamage : PredictPacket(first, firstRush, index);
+                if (ordinaryHits != null) ordinaryHits[index] = repeated;
+                total = AddDamage(total, repeated);
                 continue;
             }
             // The skill's RUSH-dependent attribute terms keep their initial count.
@@ -218,12 +316,14 @@ public sealed partial class ClientActionPrediction
                 return null;
 
             float rushMultiplier = ClientAttributeFormula.CalculateRushMultiplier(calculation, actor, currentRush, currentRush);
-            (int attack, float criticalMultiplier) = afterRushActivation is { } boost && index >= boost.AfterSegment
+            var active = afterRushActivation?.AtSegment(index);
+            (int attack, float criticalMultiplier) = active is { } boost
                 ? (boost.Attack, boost.CriticalMultiplier) : (first.EffectiveAttack, first.CriticalMultiplier);
             var input = new ClientDamageInput(attack, first.CriticalRate, first.BattleRateFraction,
                 attribute, criticalMultiplier, first.ActionMultiplier, rushMultiplier, first.DownMultiplier);
-            total = AddDamage(total, PredictPacket(input, currentRush, index,
-                afterRushActivation is { } activation && index >= activation.AfterSegment ? activation.AttackAfterCriticalSister : null));
+            var packetDamage = PredictPacket(input, currentRush, index, active?.AttackAfterCriticalSister);
+            if (ordinaryHits != null) ordinaryHits[index] = packetDamage;
+            total = AddDamage(total, packetDamage);
         }
         if (maySkipRush)
         {
@@ -232,6 +332,39 @@ public sealed partial class ClientActionPrediction
             return null;
         }
         return (total, reflected, hp);
+
+        ClientDamagePrediction WithGrant(ClientDamagePrediction plain, ClientDamagePrediction raised,
+            int segment, double initial, bool damage)
+        {
+            // Totals account for earlier targets when their order is combined. An
+            // individual hit, HP loss and reflection must include that order now.
+            double before = 1 - (1 - triggeredProbability) * earlierMiss;
+            int? forced = criticalProbability < 1 && battle.SimulatedFirstCritical != 0 ? battle.SimulatedFirstCritical : null;
+            double Expected(double prior)
+            {
+                if (forced is int first)
+                    return segment + 1 == first ? raised.Critical.Mean :
+                        first > 0 && segment + 1 > first ? raised.Expected : plain.NonCritical.Mean;
+                return (1 - criticalProbability) * ((1 - prior) * plain.NonCritical.Mean + prior * raised.NonCritical.Mean)
+                    + criticalProbability * raised.Critical.Mean;
+            }
+
+            if (damage && selectedHits != null)
+            {
+                // A later noncritical can already carry a prior critical's ATK buff.
+                // Preserve the unbuffed lower bound even if the miss probability is tiny.
+                ClientDamageBranch ordinary;
+                if (forced is int first)
+                    ordinary = first > 0 && segment + 1 > first ? raised.NonCritical : plain.NonCritical;
+                else if (initial == 1 || criticalProbability == 1 && (segment > 0 || earlierTargets > 0))
+                    ordinary = raised.NonCritical;
+                else
+                    ordinary = before == 0 ? plain.NonCritical : MixDamageBranches(plain.NonCritical, raised.NonCritical, before);
+                selectedHits[segment] = new(ordinary, raised.Critical, Expected(before));
+            }
+            var whole = initial == 0 ? plain.NonCritical : MixDamageBranches(plain.NonCritical, raised.NonCritical, initial);
+            return new(whole, raised.Critical, Expected(damage ? triggeredProbability : before));
+        }
 
         ClientDamagePrediction PredictPacket(ClientDamageInput input, int currentRush, int segment, int? combinedAttack = null)
         {
@@ -260,20 +393,10 @@ public sealed partial class ClientActionPrediction
                     var boostedHit = new ClientDamageInput(combinedAttack ?? grant.Attack, input.CriticalRate, input.BattleRateFraction,
                         input.AttributeMultiplier, input.CriticalMultiplier, input.ActionMultiplier, input.RushMultiplier, input.DownMultiplier);
                     var boostedPacket = ReactionPacket(boostedHit, atHit, reactions, heal, shield);
-                    ClientDamagePrediction WithGrant(ClientDamagePrediction plain, ClientDamagePrediction raised, int earlier = 0)
-                    {
-                        var noCrit = grant.TriggeredProbability == 0 ? plain.NonCritical :
-                            MixDamageBranches(plain.NonCritical, raised.NonCritical, grant.TriggeredProbability);
-                        double untriggered = (1 - triggeredProbability) * Math.Pow(1 - criticalProbability, earlier);
-                        double expected = (1 - criticalProbability) * (untriggered * plain.NonCritical.Mean
-                            + (1 - untriggered) * raised.NonCritical.Mean) + criticalProbability * raised.Critical.Mean;
-                        if (battle.SimulatedFirstCritical is int firstIndex && criticalProbability < 1)
-                            expected = segment + 1 == firstIndex ? raised.Critical.Mean
-                                : firstIndex > 0 && segment + 1 > firstIndex ? raised.Expected : plain.NonCritical.Mean;
-                        return new(noCrit, raised.Critical, expected);
-                    }
-                    packetValue = (WithGrant(packetValue.Damage, boostedPacket.Damage), WithGrant(packetValue.Hp, boostedPacket.Hp, earlierTargets),
-                        WithGrant(packetValue.Returned, boostedPacket.Returned, earlierTargets));
+                    packetValue = (
+                        WithGrant(packetValue.Damage, boostedPacket.Damage, segment, grant.TriggeredProbability, true),
+                        WithGrant(packetValue.Hp, boostedPacket.Hp, segment, grant.TriggeredProbability, false),
+                        WithGrant(packetValue.Returned, boostedPacket.Returned, segment, grant.TriggeredProbability, false));
                     triggeredProbability = 1 - (1 - triggeredProbability) * groupMiss;
                 }
                 reflected = AddDamage(reflected, packetValue.Returned);
@@ -291,23 +414,24 @@ public sealed partial class ClientActionPrediction
             var boostedInput = new ClientDamageInput(combinedAttack ?? sister.Attack, input.CriticalRate, input.BattleRateFraction,
                 input.AttributeMultiplier, input.CriticalMultiplier, input.ActionMultiplier, input.RushMultiplier, input.DownMultiplier);
             ClientDamagePrediction boosted = PredictHit(boostedInput, atHit, blockingAuraTarget);
-            if (battle.SimulatedFirstCritical is int first && criticalProbability < 1)
+            if (secondCriticalAttack is int attack)
             {
-                // A multi-target group is one selectable scenario: all recipients critical
-                // on the chosen group, no earlier critical, natural rolls thereafter.
-                packet++;
-                // NonCritical and Critical remain the two all-roll reference columns.
-                double chosen = packet == first ? boosted.Critical.Mean :
-                    first > 0 && packet > first ? boosted.Expected : original.NonCritical.Mean;
-                return new ClientDamagePrediction(original.NonCritical, boosted.Critical, chosen);
+                var next = new ClientDamageInput(attack, input.CriticalRate, input.BattleRateFraction,
+                    input.AttributeMultiplier, input.CriticalMultiplier, input.ActionMultiplier, input.RushMultiplier, input.DownMultiplier);
+                var both = PredictHit(next, atHit, blockingAuraTarget);
+                var hit = TwoCriticalPacket(original, boosted, both, criticalProbability, sister.TriggeredProbability,
+                    segment, earlierTargets, criticalStride, battle.SimulatedFirstCritical, out var detail);
+                if (selectedHits != null) selectedHits[segment] = detail;
+                if (atPosition != null)
+                    for (int i = 0; i < atPosition.Length; i++)
+                        atPosition[i] = AddDamage(atPosition[i], i == earlierTargets ? hit :
+                            TwoCriticalPacket(original, boosted, both, criticalProbability, sister.TriggeredProbability,
+                                segment, i, criticalStride, battle.SimulatedFirstCritical, out _));
+                return hit;
             }
-            // Any critical hit is already boosted. A noncritical packet uses the buff only if an earlier packet activated it.
-            double expected = (1d - criticalProbability) * (original.NonCritical.Mean * (1d - triggeredProbability)
-                + boosted.NonCritical.Mean * triggeredProbability) + boosted.Critical.Mean * criticalProbability;
+            var combined = WithGrant(original, boosted, segment, sister.TriggeredProbability, true);
             triggeredProbability = 1 - (1 - triggeredProbability) * groupMiss;
-            ClientDamageBranch nonCritical = sister.TriggeredProbability == 0d ? original.NonCritical
-                : MixDamageBranches(original.NonCritical, boosted.NonCritical, sister.TriggeredProbability);
-            return new ClientDamagePrediction(nonCritical, boosted.Critical, expected);
+            return combined;
         }
     }
 
@@ -342,10 +466,11 @@ public sealed partial class ClientActionPrediction
             if (branch.BeforeExSisterAlternatives.Count == 0)
                 return new[] { new ClientBeforeExSisterAlternative(branch.BeforeExSisterName, weight, branch.AttackAtExHit,
                     branch.CriticalMultiplierAtExHit, branch.SkillMultiplierAtHit, branch.SkillHitCount, branch.AttackAfterCriticalSister,
-                    branch.RushSisterActivation) };
+                    branch.AttackAfterSecondCriticalSister, branch.RushSisterActivation) };
             return branch.BeforeExSisterAlternatives.Select(option => new ClientBeforeExSisterAlternative(
                 option.SisterName, option.Probability * weight, option.AttackAtExHit, option.CriticalMultiplierAtExHit,
-                option.SkillMultiplierAtHit, option.SkillHitCount, option.AttackAfterCriticalSister, option.RushSisterActivation));
+                option.SkillMultiplierAtHit, option.SkillHitCount, option.AttackAfterCriticalSister,
+                option.AttackAfterSecondCriticalSister, option.RushSisterActivation));
         }
     }
 
@@ -364,6 +489,10 @@ public sealed partial class ClientActionPrediction
             first.HasNormalPrediction, first.AttackAfterCriticalSister, weak, first.BeforeExSisterName, alternatives, first.SelfHpDamage)
         {
             FirstSkillRush = first.FirstSkillRush, RushStep = first.RushStep, NeedsCriticalRush = first.NeedsCriticalRush,
+            AttackAfterSecondCriticalSister = first.AttackAfterSecondCriticalSister == second.AttackAfterSecondCriticalSister
+                ? first.AttackAfterSecondCriticalSister : null,
+            SelectedHits = first.SelectedHits is { } a && second.SelectedHits is { } b && a.Length == b.Length
+                ? MixHits(a, b, probability) : null,
             SkillCriticalRate = first.SkillCriticalRate == second.SkillCriticalRate ? first.SkillCriticalRate : null,
             ReflectionHits = first.ReflectionHits, HitOutcomeIssue = first.HitOutcomeIssue.Length > 0 ? first.HitOutcomeIssue : second.HitOutcomeIssue,
             SkillHitOutcome = first.SkillHitOutcome is { } firstOutcome && second.SkillHitOutcome is { } secondOutcome
@@ -378,7 +507,16 @@ public sealed partial class ClientActionPrediction
         => new(ordinary.Maximum, Mix(ordinary.Reduction, alternate.Reduction, probability),
             Mix(ordinary.Remaining, alternate.Remaining, probability),
             ordinary.BreakProbability * (1 - probability) + alternate.BreakProbability * probability,
-            ordinary.BreakEffectIssue.Length == 0 ? alternate.BreakEffectIssue : ordinary.BreakEffectIssue);
+            ordinary.BreakEffectIssue.Length == 0 ? alternate.BreakEffectIssue : ordinary.BreakEffectIssue,
+            ordinary.BeforeFloor is { } a && alternate.BeforeFloor is { } b
+                ? (Math.Min(a.Minimum, b.Minimum), Math.Max(a.Maximum, b.Maximum)) : null);
+
+    private static ClientDamagePrediction[] MixHits(ClientDamagePrediction[] first, ClientDamagePrediction[] second, double probability)
+    {
+        var mixed = new ClientDamagePrediction[first.Length];
+        for (int i = 0; i < mixed.Length; i++) mixed[i] = Mix(first[i], second[i], probability);
+        return mixed;
+    }
 
     private static ClientDamagePrediction Mix(ClientDamagePrediction ordinary, ClientDamagePrediction bonus, double probability)
         => new(MixDamageBranches(ordinary.NonCritical, bonus.NonCritical, probability),

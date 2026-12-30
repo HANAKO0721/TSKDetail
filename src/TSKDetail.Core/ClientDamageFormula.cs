@@ -83,9 +83,8 @@ public static class ClientDamageFormula
 {
     internal const int MaxFluctuationRoll = 100;
 
-    // Unison and RUMBLE roll separately for every recipient, then submit a
-    // single team debit. Split the sum so five recipients need at most
-    // 101^3 prefix lookups instead of enumerating 101^5 combinations.
+    // Independent target rolls share one team HP floor. Sort the two halves
+    // once, then slide the cutoff left as each partial sum grows.
     internal static ClientDamageBranch ClipGroupAtFloor(List<long[]> lanes, long room)
     {
         long min = lanes.Sum(a => a.Min());
@@ -93,33 +92,44 @@ public static class ClientDamageFormula
         long max = lanes.Sum(a => a.Max());
         if (max <= room) return new(min, max, lanes.Sum(a => a.Average()));
 
-        int split = lanes.Count / 2;
-        long[] left = { 0 };
-        for (int i = 0; i < split; i++)
+        int half = lanes.Count / 2;
+        var left = SortedSums(0);
+        var right = SortedSums(half);
+        var last = lanes.Count % 2 == 0 ? new long[] { 0 } : lanes[^1];
+        double rightTotal = 0;
+        foreach (long value in right) rightTotal += value;
+        double shortfall = 0;
+        foreach (long tail in last)
         {
-            var values = lanes[i];
-            var sums = new long[left.Length * values.Length];
-            int n = 0;
-            foreach (long prefix in left)
-                foreach (long value in values) sums[n++] = prefix + value;
-            left = sums;
-        }
-        Array.Sort(left);
-        var partial = new double[left.Length + 1];
-        for (int i = 0; i < left.Length; i++) partial[i + 1] = partial[i] + left[i];
-        return new(min, room, ClippedMean(split, 0));
-
-        double ClippedMean(int index, long right)
-        {
-            if (index == lanes.Count)
+            int end = right.Length;
+            double sum = rightTotal;
+            for (int i = 0; i < left.Length && end > 0;)
             {
-                int cut = Array.BinarySearch(left, room - right);
-                if (cut < 0) cut = ~cut;
-                return (partial[cut] + (double)cut * right + (double)(left.Length - cut) * room) / left.Length;
+                long cut = room - tail - left[i];
+                while (end > 0 && right[end - 1] >= cut) sum -= right[--end];
+                int next = i + 1;
+                while (next < left.Length && left[next] == left[i]) next++;
+                shortfall += ((double)cut * end - sum) * (next - i);
+                i = next;
             }
-            double subtotal = 0;
-            foreach (long value in lanes[index]) subtotal += ClippedMean(index + 1, right + value);
-            return subtotal / lanes[index].Length;
+        }
+        double count = (double)left.Length * right.Length * last.Length;
+        return new(min, room, room - shortfall / count);
+
+        long[] SortedSums(int start)
+        {
+            long[] sums = { 0 };
+            for (int i = start; i < start + half; i++)
+            {
+                var values = lanes[i];
+                var next = new long[sums.Length * values.Length];
+                int n = 0;
+                foreach (long prefix in sums)
+                    foreach (long value in values) next[n++] = prefix + value;
+                sums = next;
+            }
+            Array.Sort(sums);
+            return sums;
         }
     }
 

@@ -65,18 +65,26 @@ public sealed partial class ClientActionPrediction
         {
             7 => skill.Effects.All(effect => effect is { Type: 700, Target: 1 }), // Stun recovery is a timeline event.
             16 => skill.Effects.All(effect => effect is { Type: 503, Target: 200, TimeType: 0, Time: > 0 }),
-            17 => skill.Effects.All(effect => effect is { Type: 500, Target: 200, TimeType: 0, Time: > 0 }),
+            // The caster's CT delay is dispatched after the EX damage. It is
+            // visible on the following Note, not a multiplier on this hit.
+            17 => skill.Effects.All(effect => effect is { Type: 500 or 402, Target: 200, TimeType: 0, Time: > 0 }),
             _ => false
         };
     }
 
+    // A move in response to a trailing stun cannot change the preceding damage.
+    internal static bool MovesSelfAfterStun(SkillSnapshot ability) =>
+        ability.Effects.Count > 0 && ability.Effects.All(e => e is { Type: 705, Target: 1, Time: -1, Apply: <= 0 });
+
     // Movement modifiers cannot change HP unless a skill reads the status or
     // moves the victim before damage. 345 blocks knockback (200) only.
-    private static bool ChangesOnlyMovement(SkillSnapshot ability, SkillSnapshot action)
-        => ability.Effects.Count > 0 && ability.Effects.All(a => a is { Type: 302 or 303 or 345, Target: 1 }
-            && !action.Effects.Any(e => e.Type == 110 && e.Values.ElementAtOrDefault(1) == a.Type
-                || e.Apply is 32 or 42 or 58 or 79 or 80 && e.ApplyValues.Contains(a.Type)))
-            && !MovesEnemyBeforeDamage(action);
+    private static bool ReadsEnemyStat(SkillSnapshot action, int type) =>
+        action.Effects.Any(e => e.Type == 110 && e.Values.ElementAtOrDefault(1) == type ||
+            e.Apply is 32 or 42 or 58 or 79 or 80 && e.ApplyValues.Contains(type));
+
+    private static bool ChangesOnlyMovement(SkillSnapshot ability, SkillSnapshot action) =>
+        ability.Effects.Count > 0 && ability.Effects.All(a => a is { Type: 302 or 303 or 345, Target: 1 }
+            && !ReadsEnemyStat(action, a.Type)) && !MovesEnemyBeforeDamage(action);
 
     private static bool IsEnemyReactionOutsidePlayerDamage(BattleSnapshot battle, ActorSnapshot actor, ActorSnapshot owner, SkillSnapshot ability, SkillSnapshot playerSkill)
     {
@@ -113,6 +121,10 @@ public sealed partial class ClientActionPrediction
                         _ => false
                     };
                 }
+            case 6 when ability.Effects.Count > 0 &&
+                ability.Effects.All(e => e is { Type: 301, Target: 1, TimeType: 0, Time: > 0 }):
+                // StunGaugeUnder grants the defender critical rate, not the attacking Note.
+                return !ReadsEnemyStat(playerSkill, 301);
             case 6:
             case 11:
                 return ChangesOnlyMovement(ability, playerSkill);
@@ -148,7 +160,7 @@ public sealed partial class ClientActionPrediction
                 SkillEffectDefinition[] damage = playerSkill.Effects.TakeWhile(packet => !IsCounterMarker(packet.Type))
                     .Where(packet => packet.Type is >= 100 and < 200).ToArray();
                 return damage.Length == 1
-                    && damage[0] is { Type: 100 or 101, Target: 2 or 4, Apply: 0, ApplyRate: 0 }
+                    && damage[0] is { Type: 100 or 101 or 112, Target: 2 or 4, Apply: 0, ApplyRate: 0 }
                     && damage[0].Values.Length > 0 && damage[0].Values[0] > 0
                     && (damage[0].Type == 100 || damage[0].Values.ElementAtOrDefault(1) > 0);
             default:
@@ -173,6 +185,8 @@ public sealed partial class ClientActionPrediction
     internal static bool HasUnresolvedHitTrigger(EffectSnapshot e) =>
         e.Trigger != 0 && e is not ({ Type: 345, Trigger: 1 or 6, Target: 1, Time: > 0 }
             or { Type: 334 or 345 or 932 or 941, Trigger: 24, Target: 1 or 3 }
+            or { Type: 303 or 304 or 334, Trigger: 18, Target: 1, Time: > 0 }
+            or { Type: 301, Trigger: 6, Target: 1, Time: > 0 }
             or { Type: 1003 or 2004, Trigger: 2 or 12, Target: 1 }
             // Already registered on recovery from stun. Taking a hit does not restore it.
             or { Type: 308, Trigger: 7, Target: 1, Time: > 0, TimeMaximum: 9999 }
@@ -180,25 +194,26 @@ public sealed partial class ClientActionPrediction
 
     private static bool HasRegisteredEnemyStatReaction(ActorSnapshot owner, SkillSnapshot skill)
     {
-        if (skill.Trigger is not { } trigger || skill.Effects.Count != 1)
-            return false;
-        SkillEffectDefinition stat = skill.Effects[0];
-        bool known = trigger.Type switch
-        {
-            // These registered attack and action-CT rates do not alter this player hit.
-            12 => stat is { Type: 300 or 302, Target: 1, TimeType: 0, Time: > 0, Apply: 0, ApplyRate: <= 0 },
-            // This permanent race cut already participates in ClientDamageCorrections for each recipient.
-            18 => trigger.Rate == 10000 && trigger.Values.ElementAtOrDefault(0) == 9999
-                && stat is { Type: >= 903 and <= 915 or 919 or >= 922 and <= 931 or 933 or 935 or 940,
-                    Target: 1, TimeType: 0, Time: 9999, Apply: -1 or 0, ApplyRate: <= 0, Values.Length: >= 5 },
-            _ => false
-        };
-        return known && owner.ActiveEffects.Any(active => active is { Target: 1, TimeType: 0, Time: > 0, Suppressed: false }
-            && active.Trigger == trigger.Type && active.Type == stat.Type
-            && active.SourceLane == owner.Lane && active.SourceUnitId == owner.Unit.Id
-            && active.TriggerRate == trigger.Rate && active.TriggerValues.SequenceEqual(trigger.Values)
-            && active.Values.SequenceEqual(stat.Values)
-            && (trigger.Type != 18 || active.TimeMaximum == stat.Time && active.Apply == stat.Apply && active.ApplyRate == stat.ApplyRate));
+        if (skill.Trigger is not { } trigger || skill.Effects.Count == 0) return false;
+        if (trigger.Type == 12)
+            return skill.Effects.Count == 1 && skill.Effects[0] is
+                { Type: 300 or 302, Target: 1, TimeType: 0, Time: > 0, Apply: 0, ApplyRate: <= 0 } stat && Registered(stat);
+
+        // StartCT is evaluated at CheckStartAbility and NoteUpdate using the
+        // owner's CT. A skill may register several effects for the same interval.
+        if (trigger.Type != 18 || trigger.Rate != 10000 || trigger.Values.Length == 0) return false;
+        return skill.Effects.All(grant => grant is
+            { Type: 303 or 304 or 334 or >= 903 and <= 915 or 919 or >= 922 and <= 931 or 933 or 935 or 940,
+              Target: 1, TimeType: 0, Time: > 0, Apply: -1 or 0, ApplyRate: <= 0, Values.Length: >= 5 }
+            && (owner.Ct >= trigger.Values[0] || Registered(grant)));
+
+        bool Registered(SkillEffectDefinition grant) => owner.ActiveEffects.Any(active =>
+            active is { Target: 1, TimeType: 0, Time: > 0, Suppressed: false } &&
+            active.Trigger == trigger.Type && active.Type == grant.Type &&
+            active.SourceLane == owner.Lane && active.SourceUnitId == owner.Unit.Id &&
+            active.TriggerRate == trigger.Rate && active.TriggerValues.SequenceEqual(trigger.Values) &&
+            active.Values.SequenceEqual(grant.Values) && (trigger.Type != 18 ||
+                active.TimeMaximum == grant.Time && active.Apply == grant.Apply && active.ApplyRate == grant.ApplyRate));
     }
 
     private static EnemyRushReduction? ReadEnemyRushReduction(SkillSnapshot skill, int divisor)

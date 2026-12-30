@@ -4,6 +4,8 @@ namespace TSKDetail.Core;
 
 public static class ClientStatFormula
 {
+    internal const float BaseCriticalMultiplier = 1.5f;
+
     public static int CalculateBaseAttack(ActorSnapshot actor, int battleRateFraction, int fieldBaseAttackRate)
     {
         EffectSnapshot? mode = FindLastEffect(actor.ActiveEffects, 720);
@@ -113,6 +115,8 @@ public static class ClientStatFormula
         int beforeRushCount,
         int battleRateFraction)
     {
+        if (skillCriticalDamageRate == 0 && actor.ObservedPanel is { } panel && panel.Rush == beforeRushCount)
+            return panel.CriticalMultiplier;
         int effectRate = 0;
         foreach (EffectSnapshot effect in actor.ActiveEffects)
         {
@@ -120,13 +124,16 @@ public static class ClientStatFormula
                 continue;
 
             effectRate += effect.Type == 2021
-                ? Math.Min(effect.Values[0] + effect.Values[1] * beforeRushCount, effect.Values[2])
+                ? RushCriticalRate(effect, beforeRushCount)
                 : effect.SkillEffectValue;
         }
 
-        float multiplier = 1.5f + BattleRate(skillCriticalDamageRate, battleRateFraction);
+        float multiplier = BaseCriticalMultiplier + BattleRate(skillCriticalDamageRate, battleRateFraction);
         return multiplier + BattleRate(effectRate, battleRateFraction);
     }
+
+    internal static int RushCriticalRate(EffectSnapshot effect, int rush) =>
+        Math.Min(effect.Values[0] + effect.Values[1] * rush, effect.Values[2]);
 
     /// <summary>Returns the deployment CT range for the supported current-effect path.</summary>
     public static (int Minimum, int Maximum)? CalculateActionCtRange(

@@ -20,11 +20,12 @@ internal static class EffectFormatting
             IReadOnlyList<EffectSnapshot> instances = group.Instances;
             bool canAdd = IsAdditive(valueKind) && instances.All(effect => !effect.Suppressed);
             bool showInSummary = canAdd && divisor > 0 && valueKind is (ValueKind.StatBonus or ValueKind.StatReduction);
-            string origin = DescribeOrigin(group, battle);
+            string origin = group.Type == 917 && actor.Awakening is { IsAwakened: true }
+                ? $"固有条变身 · {actor.Unit.CharacterName}" : DescribeOrigin(group, battle);
             if (instances.Count == 1)
             {
                 EffectSnapshot effect = instances[0];
-                rows.Add(new EffectDisplayRow($"{name}  {FormatValue(effect, valueKind, divisor, actor.DominationLevel)}", $"{origin} · {Duration(effect)}{SourceDescription(group, valueKind)}", showInSummary));
+                rows.Add(new EffectDisplayRow($"{name}  {FormatValue(effect, valueKind, battle, actor)}", $"{origin} · {Duration(effect, actor)}{SourceDescription(group, valueKind)}", showInSummary));
                 continue;
             }
 
@@ -34,13 +35,23 @@ internal static class EffectFormatting
                 long total = instances.Sum(effect => RateValue(effect, valueKind));
                 title += $" · 合计 {FormatRate(total, divisor, valueKind == ValueKind.Probability)}";
             }
-            string detail = string.Join("\n", instances.Select(effect => $"{FormatValue(effect, valueKind, divisor, actor.DominationLevel)} · {Duration(effect)}"));
+            string detail = string.Join("\n", instances.Select(effect => $"{FormatValue(effect, valueKind, battle, actor)} · {Duration(effect, actor)}"));
             rows.Add(new EffectDisplayRow(title, $"{origin}\n{detail}{SourceDescription(group, valueKind)}", showInSummary));
         }
         foreach (EffectSnapshot effect in actor.QueuedEffects)
         {
             var (name, _) = Describe(effect.Type);
             rows.Add(new EffectDisplayRow($"{name}  待触发", $"待行动触发 · {Duration(effect)}"));
+        }
+        if (actor.PresentNotes is { Count: > 0 } presents)
+        {
+            string detail = string.Join("\n", presents.Select(present =>
+            {
+                string state = present.IsReserved ? "待触发" : "生效中";
+                string caster = present.CasterLane >= 0 ? $" · 来源第 {present.CasterLane + 1} 列" : "";
+                return $"位置 {present.Position} · {state}{caster}";
+            }));
+            rows.Add(new EffectDisplayRow($"礼物音符 · {presents.Count} 项", detail));
         }
         TeamSnapshot? team = battle.Players.Contains(actor) ? battle.PlayerTeam
             : battle.Enemies.Contains(actor) ? battle.EnemyTeam : null;
@@ -75,7 +86,7 @@ internal static class EffectFormatting
         if (team?.WeakGauge is { } gauge)
         {
             string status = gauge.IsBreaking == true ? "击破结算中" : gauge.IsBroken ? "已击破" :
-                gauge.IsWarning ? "警告中 · 挡住 HP 伤害" : "量表已加载";
+                gauge.IsWarning ? "警告中 · 挡住 HP 伤害" : "量表尚未开启";
             if (gauge.IsBreaking is null) status += " · 击破过渡待核对";
             if (team.WeakGaugeRaw is { Phases.Count: > 0 } phases && ReferenceEquals(team, battle.EnemyTeam))
             {
@@ -108,7 +119,9 @@ internal static class EffectFormatting
                     }
             }
             string description = PlainText(gauge.Detail).Trim();
-            string value = $"{DamageNumber.Format(gauge.Value)} / {DamageNumber.Format(gauge.Maximum)}";
+            string value = gauge.IsBreaking == true ? "击破结算中" : gauge.IsBroken ? "已击破" :
+                gauge.IsWarning ? $"{DamageNumber.Format(gauge.Value)} / {DamageNumber.Format(gauge.Maximum)}" :
+                $"尚未开启 · 上限 {DamageNumber.Format(gauge.Maximum)}";
             rows.Add(new EffectDisplayRow($"Weak 护盾 · {value}",
                 description.Length > 0 ? $"{status}\n{description}" : status));
         }
@@ -178,7 +191,8 @@ internal static class EffectFormatting
     private enum ValueKind
     {
         Raw, SkillParameters, StatBonus, StatReduction, ReferenceAttack, Probability, SuperCharge,
-        RawRate, ResolvedRate, Flat, RawPoints, ResolvedPoints, Mark, Resistance, ReturnNotes, ModeChange, Status, Domination, SubAttribute
+        RawRate, ResolvedRate, Flat, RawPoints, ResolvedPoints, Mark, Resistance, ReturnNotes, ModeChange, Status, Domination, SubAttribute,
+        HolyBell, HolyBellChange, Advantage, RushCritical, SubRace, Ct, Counters, Encouragement, AttributeCount, AttributeCut
     }
 
     private static (string Name, ValueKind Kind) Describe(int type)
@@ -187,12 +201,43 @@ internal static class EffectFormatting
         {
             case 755: return ("超蓄力", ValueKind.SuperCharge);
             case 717: return ("形态调整", ValueKind.ModeChange);
+            case 761: return ("礼物音符", ValueKind.Status);
+            case 762: return ("圣钟", ValueKind.HolyBell);
+            case 763: return ("圣钟等级变动", ValueKind.HolyBellChange);
             case 302: case 388: return ("行动CT缩短", ValueKind.RawRate);
             case 319: return ("蓄力 CT 缩短", ValueKind.RawRate);
             case 375: return ("RUSH 单次增加量", ValueKind.RawPoints);
             case 303: return ("重量", ValueKind.RawRate);
             case 403: return ("重量", ValueKind.StatReduction);
             case 402: case 444: return ("行动CT延长", ValueKind.RawRate);
+            case 334: return ("强制移动免疫", ValueKind.Status);
+            case 345: return ("击退免疫", ValueKind.Status);
+            case 346: return ("眩晕保护", ValueKind.Status);
+            case 439: return ("神族承伤增加", ValueKind.RawRate);
+            case 445: return ("百合花蕾", ValueKind.Status);
+            case 355: return ("庇护", ValueKind.Status);
+            case 356: return ("受击反击", ValueKind.Counters);
+            case 359: return ("反击强化", ValueKind.Counters);
+            case 377: return ("亚种族", ValueKind.SubRace);
+            case 739: return ("治疗驱动", ValueKind.Status);
+            case 917: return ("变身状态", ValueKind.Status);
+            case 918: return ("属性计数 +1", ValueKind.Status);
+            case 920: return ("首次行动 CT 缩短", ValueKind.Ct);
+            case 1003: return ("眩晕时间缩短", ValueKind.Ct);
+            case 2000: case 3003: return ("有利属性伤害倍率", ValueKind.RawRate);
+            case 2019: case 2022: case 2023: case 2024: return ("有利属性伤害倍率", ValueKind.Advantage);
+            case 2021: return ("RUSH 暴击伤害", ValueKind.RushCritical);
+            case 3002: return ("对决伤害倍率", ValueKind.RawRate);
+            case 3004: return ("对眩晕目标伤害倍率", ValueKind.RawRate);
+            case 3012: return ("对决获胜 EX 获取增加", ValueKind.RawPoints);
+            case 3016: return ("联击 EX 获取增加", ValueKind.RawPoints);
+            case 30006: return ("神属性", ValueKind.Status);
+            case 30011: return ("属性计数", ValueKind.AttributeCount);
+            case 30013: case 30034: case 30059: return ("对眩晕目标伤害倍率", ValueKind.ResolvedRate);
+            case 30014: return ("激励", ValueKind.Encouragement);
+            case 30022: return ("反击诱发", ValueKind.Status);
+            case 30040: return ("家族羁绊", ValueKind.Status);
+            case 30061: return ("暴食盛宴", ValueKind.Status);
             case 322: case 327: case 390: case 394: return ("行动CT缩短", ValueKind.ResolvedRate);
             case 30002: return ("行动 CT 固定缩短", ValueKind.Flat);
             case 339: case 30046: return ("EX 上升增加", ValueKind.RawPoints);
@@ -213,10 +258,13 @@ internal static class EffectFormatting
             case 434: return ("雷属性承伤增加", ValueKind.RawRate);
             case 435: return ("打击承伤增加", ValueKind.RawRate);
             case 438: return ("制压 · 人族承伤", ValueKind.Domination);
+            case 307: return ("伤害反射", ValueKind.RawRate);
+            case 415: case 428: case 447: return ("承受伤害增加", ValueKind.ResolvedRate);
             case 909: return ("种族承伤削减", ValueKind.RawRate);
             case 919: return ("非合击单位伤害减免", ValueKind.RawRate);
             case 914: return ("单次伤害上限", ValueKind.Flat);
-            case 404: case 410: case 411: case 419: case 420: case 421: case 422: case 426: case 441: return ("承受伤害增加", ValueKind.ResolvedRate);
+            case 915: return ("承伤修正", ValueKind.AttributeCut);
+            case 404: case 410: case 411: case 419: case 420: case 421: case 422: case 426: case 441: case 449: return ("承受伤害增加", ValueKind.ResolvedRate);
             case 308: case 395: case 2016: return ("次数屏障", ValueKind.Status);
             case 318: case 354: return ("HP屏障", ValueKind.Status);
             case 309: return ("挑衅", ValueKind.Status);
@@ -271,13 +319,21 @@ internal static class EffectFormatting
         _ => effect.SkillEffectValue
     };
 
-    private static string FormatValue(EffectSnapshot effect, ValueKind kind, int divisor, int? dominationLevel)
-        => kind switch
+    private static string FormatValue(EffectSnapshot effect, ValueKind kind, BattleSnapshot battle, ActorSnapshot actor)
+    {
+        int divisor = battle.Calculation.CorrectionDivisor;
+        return kind switch
         {
             ValueKind.Raw or ValueKind.SkillParameters => FallbackValue(kind),
             ValueKind.RawRate => FormatRate(effect.Values[0], divisor, false),
             ValueKind.ResolvedRate => FormatRate(effect.SkillEffectValue, divisor, false),
-            ValueKind.Resistance => FormatRate(effect.Values[0], divisor, true),
+            ValueKind.Resistance => $"{effect.Values[0]:+0;-0;0} 阶",
+            ValueKind.SubRace => RaceName(effect.Values[0]),
+            ValueKind.Ct => $"{effect.Values[0]} CT",
+            ValueKind.Counters => $"剩余 {effect.Values[0]} 次",
+            ValueKind.Encouragement => $"联击 {effect.Values[0]} 人以上时，回位不超过 {effect.Values[1]} 格",
+            ValueKind.AttributeCount => $"{effect.Values[0]:+0;-0;0}",
+            ValueKind.Advantage or ValueKind.RushCritical => DynamicRate(battle, actor, effect),
             ValueKind.Flat => DamageNumber.Format(effect.Values[0]),
             ValueKind.RawPoints => $"{effect.Values[0]} 点",
             ValueKind.ResolvedPoints => $"{effect.SkillEffectValue} 点",
@@ -286,16 +342,39 @@ internal static class EffectFormatting
             ValueKind.ModeChange => $"基础 ATK {FormatRate(effect.Values[0], divisor, false)} · " +
                 $"EX 上升 {FormatRate(effect.Values[1], divisor, false)} · 行动 CT {effect.Values[2]:+0;-0;0}",
             ValueKind.Status => "生效中",
-            ValueKind.SubAttribute => effect.Values.ElementAtOrDefault(0) switch
-            {
-                1 => "炎", 2 => "水", 3 => "雷", 4 => "光", 5 => "闇",
-                _ => "属性待取得"
-            },
-            ValueKind.Domination => FormatDomination(effect, dominationLevel, divisor),
+            ValueKind.HolyBell => actor.HolyBell is { Enabled: true } bell ? $"Lv.{bell.Level}/{bell.Maximum}"
+                : effect.Values.Length >= 2 && effect.Values[1] > 0 ? $"Lv.{effect.Values[0]}/{effect.Values[1]}" : "生效中",
+            ValueKind.HolyBellChange => effect.Values.Length >= 2 && effect.Values[1] != 0
+                ? $"{(effect.Values[0] == 1 ? effect.Values[1] : -effect.Values[1]):+0;-0;0}" : "生效中",
+            ValueKind.SubAttribute => AttributeName(effect.Values.ElementAtOrDefault(0)),
+            ValueKind.AttributeCut => $"{(effect.Values[2] == 2 ? "非" : "")}{AttributeName(effect.Values[1])}属性攻击 " +
+                FormatRate(-(long)effect.Values[0], divisor, false),
+            ValueKind.Domination => FormatDomination(effect, actor.DominationLevel, divisor),
             ValueKind.SuperCharge when divisor > 0 => "基础 ATK ×" + ((10000m + effect.Values[0]) / divisor).ToString("0.##", CultureInfo.InvariantCulture),
             ValueKind.SuperCharge => FallbackValue(kind),
             _ => FormatRate(RateValue(effect, kind), divisor, kind == ValueKind.Probability)
         };
+    }
+
+    private static string DynamicRate(BattleSnapshot battle, ActorSnapshot actor, EffectSnapshot effect)
+    {
+        var team = battle.Players.Contains(actor) ? battle.PlayerTeam : battle.EnemyTeam;
+        int divisor = battle.Calculation.CorrectionDivisor;
+        var v = effect.Values;
+        int rate;
+        if (effect.Type == 2021)
+            rate = ClientStatFormula.RushCriticalRate(effect, team.Rush);
+        else if (!ClientAttributeFormula.TryGetAdvantageRate(battle, team, effect, team.Rush, out rate, out var issue))
+            return issue;
+        string basis = effect.Type switch
+        {
+            2019 or 2021 => $"RUSH {team.Rush}，每点 {FormatRate(v[1], divisor, false)}，上限 {FormatRate(v[2], divisor, false)}",
+            2022 => $"每种主属性 {FormatRate(v[0], divisor, false)}",
+            2023 => $"每名符合属性或种族的队友 {FormatRate(v[0], divisor, false)}",
+            _ => $"每次追加发动 {FormatRate(v[1], divisor, false)}"
+        };
+        return $"{FormatRate(rate, divisor, false)}（{basis}）";
+    }
 
     private static string FormatDomination(EffectSnapshot effect, int? observedLevel, int divisor)
     {
@@ -323,7 +402,10 @@ internal static class EffectFormatting
 
     private static string SourceDescription(EffectGroup group, ValueKind kind)
     {
-        if (kind is not (ValueKind.Raw or ValueKind.SkillParameters or ValueKind.Status) &&
+        // Enchant descriptions contain a literal zero placeholder. The row uses the rolled value.
+        if (group.Type is 3002 or 3003 or 3004 or 3005 or 3006 or 3012 or 3016) return "";
+        if (kind is not (ValueKind.Raw or ValueKind.SkillParameters or ValueKind.Status or ValueKind.HolyBell or ValueKind.HolyBellChange
+            or ValueKind.Advantage or ValueKind.RushCritical or ValueKind.Counters) &&
             group.Instances.All(effect => effect.Apply <= 0 && effect.Trigger <= 0))
             return "";
         string[] descriptions = group.Candidates.Select(candidate => PlainText(candidate.Skill.Description).Trim())
@@ -356,6 +438,12 @@ internal static class EffectFormatting
         return $"{unitName} · {skill}";
     }
 
+    private static string AttributeName(int value) => value switch
+    {
+        1 => "炎", 2 => "水", 3 => "雷", 4 => "光", 5 => "闇",
+        _ => "属性待取得"
+    };
+
     internal static string RaceName(int race) => race switch
     {
         1 => "人族",
@@ -364,13 +452,19 @@ internal static class EffectFormatting
         _ => "指定种族"
     };
 
-    private static string Duration(EffectSnapshot effect)
+    private static string Duration(EffectSnapshot effect, ActorSnapshot? owner = null)
     {
         string time = effect.Type == 376 && effect.Time >= 0
             ? $"剩余 {effect.Time} 次"
             : (effect.TimeType, effect.Time) switch
             {
                 (_, < 0) => "持续条件以技能说明为准",
+                // CheckExecute(18) compares the owning Note's CT with TriggerValue1.
+                // The registered counter can run for 9999 CT even when that window is 60 CT.
+                (0, _) when owner != null && effect is { Trigger: 18, Target: 1, TriggerValues.Length: > 0 } =>
+                    $"剩余 {Math.Min(effect.Time, Math.Max(0, effect.TriggerValues[0] - owner.Ct))} CT",
+                (0, > 0) when effect.TimeMaximum == 9999 && effect.Trigger != 0 => "条件生效中",
+                (0, > 0) when effect.TimeMaximum == 9999 && effect.Values.ElementAtOrDefault(3) == 2 => "持续生效",
                 (0, _) => $"剩余 {effect.Time} CT",
                 (1, _) => $"受效角色再行动 {effect.Time} 次",
                 (2, _) => $"来源角色再行动 {effect.Time} 次",

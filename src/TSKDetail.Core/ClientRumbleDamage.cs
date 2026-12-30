@@ -54,7 +54,7 @@ internal static class ClientRumbleDamage
             foreach (var target in recipients)
             {
                 if (BattleRuleChange.Issue(battle, source[0], target, null, false) != null ||
-                    !ClientDamageCorrections.TryPrepare(battle, source[0], target, 3, won, names, out var correction,
+                    !ClientDamageCorrections.TryPrepare(battle, null, target, 3, won, names, out var correction,
                         out _, targetCount: recipients.Length, unisonMembers: source)) return null;
                 var laneRolls = floorRolls == null ? null : new long[ClientDamageFormula.MaxFluctuationRoll + 1];
                 if (laneRolls != null) floorRolls!.Add(laneRolls);

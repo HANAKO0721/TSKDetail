@@ -10,7 +10,11 @@ public sealed partial class ClientActionPrediction
             ClientSisterTriggers.CanActivateBeforeEx(sister, afterNormal) != true)
             return null;
 
-        SkillSnapshot skill = sister.Unit.SisterActiveSkills[0];
+        return ReadStunMark(sister.Unit.SisterActiveSkills[0]) is { } mark ? (sister, mark) : null;
+    }
+
+    private static SkillEffectDefinition? ReadStunMark(SkillSnapshot skill)
+    {
         if (skill is not { Trigger: { Type: 11, Rate: 10_000 }, Effects.Count: 2 }
             || skill.Effects[0] is not { Type: 404, Target: 59, Apply: 0, ApplyRate: 0, TimeType: 0, Time: > 0, Values.Length: >= 4 } mark
             || mark.Values[0] <= 0 || (mark.Values[1], mark.Values[2], mark.Values[3]) != (0, 0, 1)
@@ -18,12 +22,12 @@ public sealed partial class ClientActionPrediction
             || extend.Values[0] <= 0 || mark.TargetValues.ElementAtOrDefault(0) != 1 || extend.TargetValues.ElementAtOrDefault(0) != 1)
             return null;
 
-        return (sister, mark);
+        return mark;
     }
 
-    private static bool IsImmediateTeamRushGrant(SisterSnapshot? selected, SkillSnapshot skill)
+    private static bool IsImmediateTeamRushGrant(SkillSnapshot skill)
     {
-        if (selected is null || skill is not { Effects.Count: >= 1,
+        if (skill is not { Effects.Count: >= 1,
             Trigger: { Type: 14, Rate: 10000, Values.Length: 3 } trigger }
             || (trigger.Values[0], trigger.Values[1], trigger.Values[2]) != (0, -1, -1))
             return false;
@@ -42,7 +46,8 @@ public sealed partial class ClientActionPrediction
     private static bool TryProjectBeforeExUseBuffs(BattleSnapshot battle, ActorSnapshot actor, ActorSnapshot target,
         SkillSnapshot cast, SkillSnapshot? sisterSkill, List<EffectSnapshot> projected, (int Minimum, int Maximum) rushBeforeEx,
         bool projectNormal, int normalCounterExGain, SisterSnapshot? normalRushSister, out int addedRush, out int enemyMainEx,
-        out (SisterSnapshot? Sister, int? Rush) immediateRushActivation, out string issue, SisterSnapshot? selectedBoundSister = null)
+        out (SisterSnapshot? Sister, int? Rush, double? PendingProbability) immediateRushActivation, out string issue,
+        IReadOnlyDictionary<SisterSnapshot, bool>? assumedReadiness = null)
     {
         addedRush = 0;
         immediateRushActivation = default;
@@ -85,7 +90,7 @@ public sealed partial class ClientActionPrediction
                 if (rate > 0) projected.Add(ProjectEffect(effect, source, rate.Value));
                 continue;
             }
-            if (effect.Type is 758 or 760 or 30058 or 30062 or 30064 or 30065) continue;
+            if (effect.Type is 758 or 760 or 762 or 30058 or 30062 or 30064 or 30065) continue;
             if (ReferenceEquals(effect, roleOverwrite))
                 continue;
             if ((effect.Type, effect.Target) is (361, 3) or (368, 48)
@@ -121,13 +126,14 @@ public sealed partial class ClientActionPrediction
             {
                 int priorAddedRush = addedRush;
                 addedRush += effect.Values[0];
-                if (battle.Sisters.Any(sister => ClientSisterTriggers.CanActivateBeforeEx(
+                if (battle.Sisters.Any(sister => !(assumedReadiness?.TryGetValue(sister, out bool ready) == true && !ready)
+                    && ClientSisterTriggers.CanActivateBeforeEx(
                         sister, projectNormal, ReferenceEquals(sister, normalRushSister)) != false
                     && sister.Unit.SisterActiveSkills.Any(candidate => candidate.Trigger is { Type: 12 } trigger
                         && (CrossesRushMultiple(rushBeforeEx.Minimum, trigger.Values.ElementAtOrDefault(0))
                             || CrossesRushMultiple(rushBeforeEx.Maximum, trigger.Values.ElementAtOrDefault(0))))))
                 {
-                    if (rushBeforeEx.Minimum != rushBeforeEx.Maximum || !IsImmediateTeamRushGrant(selectedBoundSister, sisterSkill))
+                    if (rushBeforeEx.Minimum != rushBeforeEx.Maximum || !IsImmediateTeamRushGrant(sisterSkill))
                     {
                         issue = "Sister 的追加 RUSH 可触发另一位 Sister，效果尚待结算";
                         return false;
@@ -137,15 +143,25 @@ public sealed partial class ClientActionPrediction
                     int start = rushBeforeEx.Minimum + priorAddedRush;
                     int end = rushBeforeEx.Minimum + addedRush;
                     if (!ClientSisterTriggers.TryProjectRushBuffs(battle, actor, start, end, end,
-                        out var rushBuffs, out SisterSnapshot? triggered, out int? resolvedEvent, out _, out issue, resolveKnownSingleEvent: true))
+                        out var rushBuffs, out SisterSnapshot? triggered, out int? resolvedEvent, out var pending, out issue,
+                        resolveKnownSingleEvent: true, afterNormalGaugeGain: projectNormal, spentOnNormalRush: normalRushSister,
+                        assumedReadiness: assumedReadiness))
+                    {
+                        issue = $"Sister 追加 RUSH {start}→{end} · {issue}";
                         return false;
+                    }
+                    if (pending.Sister != null)
+                    {
+                        immediateRushActivation = (pending.Sister, null, pending.Probability);
+                        return true;
+                    }
                     if (triggered is null || !resolvedEvent.HasValue)
                     {
                         issue = "Sister 的追加 RUSH 可触发另一位 Sister，效果尚待结算";
                         return false;
                     }
                     projected.AddRange(rushBuffs);
-                    immediateRushActivation = (triggered, resolvedEvent);
+                    immediateRushActivation = (triggered, resolvedEvent, null);
                 }
                 if (actor.ActiveEffects.Any(active => active.Type == 30020))
                 {
@@ -162,7 +178,7 @@ public sealed partial class ClientActionPrediction
             if (effect is { Type: 706, Target: 25, Apply: 81 })
             {
                 if (effect.ApplyValues is { Length: >= 3 } filter &&
-                    CountTeamAttributeOr(battle.Players, filter[0], p => p.Unit.AttackKind == filter[1]) < filter[2])
+                    CountTeamAttributeOr(battle.Players, filter[0], p => ClientFieldEffects.MatchesAttackKind(p, filter[1])) < filter[2])
                     continue;
                 // A forward move cannot remove an existing member from ACT. A lower
                 // bound already met before the move therefore remains true afterwards.
@@ -258,9 +274,9 @@ public sealed partial class ClientActionPrediction
                 3 => true,
                 47 => ClientAttributeFormula.MatchesActorAttribute(actor, effect.TargetValues[0], effect.TargetValues[1] == 1),
                 48 => MatchesRace(actor, effect.TargetValues[0]),
-                53 => actor.Unit.AttackKind is >= 1 and <= 3 ? actor.Unit.AttackKind == effect.TargetValues[0] : null,
-                _ => MatchesAttributeMask(actor, effect.TargetValues[0]) | (actor.Unit.AttackKind is >= 1 and <= 3
-                    && (effect.TargetValues[1] & (1 << (actor.Unit.AttackKind - 1))) != 0)
+                53 => (actor.StarPowerMask & 4) != 0 ? true
+                    : actor.Unit.AttackKind is >= 1 and <= 3 ? actor.Unit.AttackKind == effect.TargetValues[0] : null,
+                _ => MatchesAttributeMask(actor, effect.TargetValues[0]) | ClientFieldEffects.MatchesAttackKindMask(actor, effect.TargetValues[1])
             };
             if (effect.Apply == 45 && matches != false)
             {
@@ -295,7 +311,7 @@ public sealed partial class ClientActionPrediction
         if (battle.Command is { ArrivalLanes.Count: > 1, IsSelecting: true } && battle.Command.LeaderLane != actor.Lane ||
             battle.Enemies.Any(e => e.ActiveEffects.Any(HasUnresolvedHitTrigger)) ||
             !HasNoAdditionalExGainBeforeDamage(skill)) return false;
-        bool direct = skill.Effects.Any(e => e.Type is 100 or 101 or 102 or 108 or 112 or 120);
+        bool direct = skill.Effects.Any(e => e.Type is 100 or 101 or 102 or 108 or 112 or 119 or 120 or 122 or 123);
         if (battle.EnemyTeam.Barrier is { } shield)
             return start == ClientActionStart.CommandBeforeNormal && shield is { Type: 308, Value: 1 } && direct
                 && IsSimpleCriticalSisterSkill(skill);
@@ -350,9 +366,9 @@ public sealed partial class ClientActionPrediction
     {
         // EX transfers following the final hit cannot change a prior critical.
         var hits = CurrentDamageEffects(actor, skill, divisor).ToArray();
-        return hits.Length == 1 && (hits[0] is { Type: 100 or 101 or 102 or 108 or 112 or 119 or 120 or 122, Target: 2 } ||
-            hits[0] is { Type: 100 or 101 or 108 or 112 or 120, Target: 4 or 20 or 21 or 27 or 28 or 45 } ||
-            fixedGroup && hits[0].Type is 100 or 101 or 108 or 112 or 120) &&
+        return hits.Length == 1 && (hits[0] is { Type: 100 or 101 or 102 or 108 or 112 or 119 or 120 or 122 or 123, Target: 2 } ||
+            hits[0] is { Type: 100 or 101 or 108 or 112 or 120 or 123, Target: 4 or 20 or 21 or 27 or 28 or 45 } ||
+            fixedGroup && hits[0].Type is 100 or 101 or 108 or 112 or 120 or 123) &&
             !skill.Effects.TakeWhile(e => e != hits[0]).Any(e => e.Type is 361 or 368 or 702 or 712 or 730 or 745);
     }
 

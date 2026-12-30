@@ -210,24 +210,82 @@ public sealed partial class ClientActionPrediction
 
         for (int packet = 0; packet < packetCount - 1 && active.Count != 0; packet++)
         {
+            var packetRolls = rolls[packet];
             var next = new Dictionary<long, double>();
-            foreach (var state in active)
+            if ((long)active.Count * packetRolls.Count <= ExactStateTransitionLimit)
             {
-                int firstPossible = FindOpeningPacket(prefixMax, packet, state.Key);
-                int firstCertain = FindOpeningPacket(prefixMin, packet, state.Key);
-                if (firstPossible == firstCertain)
+                foreach (var state in active)
                 {
-                    opening[firstPossible] += state.Value;
-                    continue;
+                    int firstPossible = FindOpeningPacket(prefixMax, packet, state.Key);
+                    int firstCertain = FindOpeningPacket(prefixMin, packet, state.Key);
+                    if (firstPossible == firstCertain)
+                    {
+                        opening[firstPossible] += state.Value;
+                        continue;
+                    }
+                    foreach (var roll in packetRolls)
+                    {
+                        long remaining = state.Key - roll.Key;
+                        double probability = state.Value * roll.Value;
+                        if (remaining <= 0)
+                            opening[packet + 1] += probability;
+                        else
+                            AddProbability(next, remaining, probability);
+                    }
                 }
-                foreach (var roll in rolls[packet])
+            }
+            else
+            {
+                var expanding = new List<KeyValuePair<long, double>>(active.Count);
+                long minRem = long.MaxValue;
+                long maxRem = long.MinValue;
+                foreach (var state in active)
                 {
-                    long remaining = state.Key - roll.Key;
-                    double probability = state.Value * roll.Value;
-                    if (remaining <= 0)
-                        opening[packet + 1] += probability;
-                    else
-                        AddProbability(next, remaining, probability);
+                    int firstPossible = FindOpeningPacket(prefixMax, packet, state.Key);
+                    int firstCertain = FindOpeningPacket(prefixMin, packet, state.Key);
+                    if (firstPossible == firstCertain)
+                    {
+                        opening[firstPossible] += state.Value;
+                        continue;
+                    }
+                    expanding.Add(state);
+                    if (state.Key < minRem) minRem = state.Key;
+                    if (state.Key > maxRem) maxRem = state.Key;
+                }
+                if ((long)expanding.Count * packetRolls.Count <= ExactStateTransitionLimit)
+                {
+                    foreach (var state in expanding)
+                        foreach (var roll in packetRolls)
+                        {
+                            long remaining = state.Key - roll.Key;
+                            double probability = state.Value * roll.Value;
+                            if (remaining <= 0)
+                                opening[packet + 1] += probability;
+                            else
+                                AddProbability(next, remaining, probability);
+                        }
+                }
+                else if (expanding.Count > 0)
+                {
+                    long minRoll = prefixMin[packet + 1] - prefixMin[packet];
+                    long maxRoll = prefixMax[packet + 1] - prefixMax[packet];
+                    long maxNext = maxRem - minRoll;
+                    long minNext = Math.Max(1L, minRem - maxRoll);
+                    ValueBucketAccumulator? accumulator = maxNext > 0
+                        ? new ValueBucketAccumulator(minNext, maxNext, CompressedInteriorBuckets) : null;
+                    var rollList = packetRolls.ToArray();
+                    foreach (var state in expanding)
+                        for (int r = 0; r < rollList.Length; r++)
+                        {
+                            var roll = rollList[r];
+                            long remaining = state.Key - roll.Key;
+                            double probability = state.Value * roll.Value;
+                            if (remaining <= 0)
+                                opening[packet + 1] += probability;
+                            else
+                                accumulator!.Add(remaining, probability);
+                        }
+                    accumulator?.FlushTo(next);
                 }
             }
             active = next;
@@ -282,6 +340,137 @@ public sealed partial class ClientActionPrediction
         }
     }
 
+    private const int ExactStateTransitionLimit = 4096;
+    private const int CompressedInteriorBuckets = 1022;
+
     private static void AddProbability<TKey>(Dictionary<TKey, double> values, TKey key, double probability) where TKey : notnull
         => values[key] = values.TryGetValue(key, out double previous) ? previous + probability : probability;
+
+    private static Dictionary<long, double> CompressDistribution(Dictionary<long, double> values, int maxStates, int maxInteriorBuckets)
+    {
+        if (values.Count <= maxStates)
+            return values;
+        long min = long.MaxValue;
+        long max = long.MinValue;
+        foreach (var entry in values)
+            if (entry.Value > 0d)
+            {
+                if (entry.Key < min) min = entry.Key;
+                if (entry.Key > max) max = entry.Key;
+            }
+        if (min > max)
+            return new Dictionary<long, double>();
+        var accumulator = new ValueBucketAccumulator(min, max, maxInteriorBuckets);
+        foreach (var entry in values)
+            accumulator.Add(entry.Key, entry.Value);
+        var compressed = new Dictionary<long, double>(Math.Min(values.Count, maxInteriorBuckets + 2));
+        accumulator.FlushTo(compressed);
+        return compressed;
+    }
+
+    private sealed class ValueBucketAccumulator
+    {
+        private readonly long _min;
+        private readonly long _max;
+        private readonly int _interiorCount;
+        private readonly bool _exact;
+        private readonly double _scale;
+        private double _minWeight;
+        private double _maxWeight;
+        private readonly double[]? _weights;
+        private readonly double[]? _offsetSums;
+
+        public ValueBucketAccumulator(long min, long max, int maxInteriorBuckets)
+        {
+            _min = min;
+            _max = max;
+            long interiorSpan = max > min ? max - min - 1 : 0;
+            if (interiorSpan <= 0 || maxInteriorBuckets <= 0)
+            {
+                _interiorCount = 0;
+                _exact = true;
+            }
+            else if (interiorSpan <= maxInteriorBuckets)
+            {
+                _interiorCount = (int)interiorSpan;
+                _exact = true;
+                _weights = new double[_interiorCount];
+            }
+            else
+            {
+                _interiorCount = maxInteriorBuckets;
+                _exact = false;
+                _scale = maxInteriorBuckets / (double)interiorSpan;
+                _weights = new double[_interiorCount];
+                _offsetSums = new double[_interiorCount];
+            }
+        }
+
+        public void Add(long value, double weight)
+        {
+            if (weight <= 0d)
+                return;
+            if (value <= _min)
+            {
+                _minWeight += weight;
+                return;
+            }
+            if (value >= _max)
+            {
+                _maxWeight += weight;
+                return;
+            }
+            long offset = value - _min - 1;
+            if (_exact)
+            {
+                _weights![(int)offset] += weight;
+                return;
+            }
+            int bin = (int)(offset * _scale);
+            if (bin >= _interiorCount)
+                bin = _interiorCount - 1;
+            _weights![bin] += weight;
+            _offsetSums![bin] += (double)(value - _min) * weight;
+        }
+
+        public void FlushTo(Dictionary<long, double> destination)
+        {
+            if (_minWeight > 0d)
+                AddProbability(destination, _min, _minWeight);
+            if (_maxWeight > 0d)
+                AddProbability(destination, _max, _maxWeight);
+            if (_weights is null)
+                return;
+            for (int bin = 0; bin < _interiorCount; bin++)
+            {
+                double weight = _weights[bin];
+                if (weight <= 0d)
+                    continue;
+                long key = _exact
+                    ? _min + 1 + bin
+                    : Math.Clamp(_min + (long)Math.Round(_offsetSums![bin] / weight, MidpointRounding.AwayFromZero), _min + 1, _max - 1);
+                AddProbability(destination, key, weight);
+            }
+        }
+
+        public void FlushTo(Dictionary<(long Sum, bool Boosted), double> destination, bool boosted)
+        {
+            if (_minWeight > 0d)
+                AddProbability(destination, (_min, boosted), _minWeight);
+            if (_maxWeight > 0d)
+                AddProbability(destination, (_max, boosted), _maxWeight);
+            if (_weights is null)
+                return;
+            for (int bin = 0; bin < _interiorCount; bin++)
+            {
+                double weight = _weights[bin];
+                if (weight <= 0d)
+                    continue;
+                long key = _exact
+                    ? _min + 1 + bin
+                    : Math.Clamp(_min + (long)Math.Round(_offsetSums![bin] / weight, MidpointRounding.AwayFromZero), _min + 1, _max - 1);
+                AddProbability(destination, (key, boosted), weight);
+            }
+        }
+    }
 }

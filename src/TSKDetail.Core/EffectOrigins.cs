@@ -91,7 +91,7 @@ public static class EffectOrigins
         var groups = new List<EffectGroup>();
         foreach (EffectSnapshot instance in recipient.ActiveEffects)
         {
-            var (origin, definition, possible) = FindOrigin(instance, notes, battle.Players, playerRecipient, candidates, observedExSources);
+            var (origin, definition, possible) = FindOrigin(instance, recipient, notes, battle.Players, playerRecipient, candidates, observedExSources);
             EffectGroup? group = definition is null ? null : groups.Find(candidate =>
                 candidate.Origin == origin && candidate.Definition == definition && candidate.Type == instance.Type);
             if (group is null) groups.Add(new EffectGroup(instance, origin, definition, possible));
@@ -107,17 +107,20 @@ public static class EffectOrigins
     }
 
     private static (EffectOrigin? Origin, SkillEffectDefinition? Definition, IReadOnlyList<EffectOrigin> Candidates) FindOrigin(
-        EffectSnapshot effect, IReadOnlyList<ActorSnapshot> notes, IReadOnlyList<ActorSnapshot> players, bool playerRecipient,
+        EffectSnapshot effect, ActorSnapshot recipient, IReadOnlyList<ActorSnapshot> notes, IReadOnlyList<ActorSnapshot> players, bool playerRecipient,
         IReadOnlyList<EffectOrigin> candidates,
         IReadOnlyDictionary<ulong, ObservedExEffectSource>? observedExSources)
     {
         if (effect.IsCopy || effect.Values.Length != 5
-            || !notes.Any(note => MatchesSourceNote(effect, note.Unit.Id, note.Lane)))
+            || effect.SourceSisterId is null && !notes.Any(note => MatchesSourceNote(effect, note.Unit.Id, note.Lane)))
             return (null, null, Array.Empty<EffectOrigin>());
 
         var matches = new List<(EffectOrigin Origin, SkillEffectDefinition Definition)>();
         foreach (EffectOrigin candidate in candidates)
         {
+            // Projected Sister grants have a Sister ID and no source lane. Live support
+            // effects can instead borrow the leading Note without identifying a Sister.
+            if (effect.SourceSisterId is int sisterId && (candidate.Lane.HasValue || candidate.Unit.Id != sisterId)) continue;
             // HealDrive borrows the healer as SourceNote, even when another ally owns 739.
             bool healDrive = candidate.Kind == EffectOriginKind.Specific
                 && candidate.Skill.Effects.Any(definition => MatchesHealDrive(effect, definition))
@@ -144,11 +147,23 @@ public static class EffectOrigins
             for (int index = 0; index < prepared.Length; index++)
             {
                 if (sisterCounterTrigger && index <= counterIndex) continue;
-                if (MatchesDefinition(effect, prepared[index]) || MatchesOverwrittenDefinition(effect, prepared, index)
+                if (MatchesDefinition(effect, prepared, index, players, source, notes.Count - players.Count) || MatchesOverwrittenDefinition(effect, prepared, index)
                     || healDrive && MatchesHealDrive(effect, prepared[index]))
                     matches.Add((candidate, candidate.Skill.Effects[index]));
             }
         }
+        // An opening support borrows the front Note and loses its target parameters.
+        // Only a single, non-removable registration on a single-race member distinguishes
+        // the two race buffs. Keep both candidates for a secondary race or duplicate grants.
+        if (matches.Count > 1 && effect is { Target: 48, Trigger: 0, TimeMaximum: 9999, Apply: 0 } &&
+            playerRecipient && recipient.RaceState is { AdditionalRace: null } && (recipient.StarPowerMask & 2) == 0 &&
+            effect.Values[3] == 2 && matches.All(m => m.Origin.Kind == EffectOriginKind.SisterSupport &&
+                m.Definition.TargetValues.Length > 0 && m.Definition.TargetValues[0] is >= 1 and <= 3) &&
+            !recipient.ActiveEffects.Any(other => !ReferenceEquals(other, effect) && other.Type == effect.Type &&
+                other.Target == effect.Target && other.TimeMaximum == effect.TimeMaximum && other.Values.SequenceEqual(effect.Values)) &&
+            matches.Any(m => m.Definition.TargetValues[0] == recipient.Unit.Camp))
+            matches.RemoveAll(m => m.Definition.TargetValues[0] != recipient.Unit.Camp);
+
         EffectOrigin[] possible = matches.Select(match => match.Origin).Distinct().ToArray();
         EffectOrigin? origin = possible.Length == 1 ? possible[0] :
             ConfirmedExOrigin(effect, possible, observedExSources);
@@ -214,12 +229,35 @@ public static class EffectOrigins
             && effect.TargetValues.All(value => value == 0) && effect.ApplyValues.All(value => value == 0)
             && effect.Values[0] >= 0 && effect.Values[0] % 100 == 0
             && effect.Values[1] == 0 && effect.Values[2] == 0 && effect.Values[3] == 1 && effect.Values[4] == 0;
-    private static bool MatchesDefinition(EffectSnapshot effect, SkillEffectDefinition definition)
-        => MatchesIdentity(effect, definition)
-            && effect.TimeType == definition.TimeType
-            && effect.TimeMaximum == definition.Time
-            && effect.Values.SequenceEqual(definition.Values)
-            && MatchesApply(effect, definition);
+    private static bool MatchesDefinition(EffectSnapshot effect, SkillEffectDefinition[] prepared, int index,
+        IReadOnlyList<ActorSnapshot> players, ActorSnapshot? source, int enemyCount)
+    {
+        var definition = prepared[index];
+        if (!MatchesIdentity(effect, definition) || effect.TimeType != definition.TimeType ||
+            effect.TimeMaximum != definition.Time || !MatchesApply(effect, definition)) return false;
+        var current = effect.Values;
+        var initial = definition.Values;
+        if (current.AsSpan().SequenceEqual(initial)) return true;
+        if (source == null || effect.Target != 1 || initial.Length != 5 ||
+            !current.AsSpan(1).SequenceEqual(initial.AsSpan(1))) return false;
+
+        // These self effects replace only Value1 in the live registration.
+        switch (definition.Type)
+        {
+            case 355 or 356 or 359:
+                return current[0] > 0 && current[0] < initial[0];
+            case 367 when initial[1] is 1 or 2 or 3:
+                return players.Contains(source) && current[0] == ClientActionPrediction.ResolveSubAttribute(players, source, initial);
+            case 402 when index > 0 && prepared[index - 1] is { Type: 120, Values.Length: 5 } hit:
+                // Each hit recipient lowers this self-delay by the attack's Value5.
+                // Positions may have changed since that cast, so retain all possible sources.
+                int delta = initial[0] - current[0], step = hit.Values[4];
+                return step > 0 && delta > 0 && delta % step == 0 && delta / step <= enemyCount;
+            default:
+                return false;
+        }
+    }
+
 
     private static bool MatchesIdentity(EffectSnapshot effect, SkillEffectDefinition definition)
         => effect.Id == definition.Id
@@ -264,7 +302,7 @@ public static class EffectOrigins
         return false;
     }
     private static bool MatchesTrigger(EffectSnapshot effect, TriggerDefinition? trigger)
-        => trigger is null
+        => trigger is null || trigger is { Type: 0, Rate: 0 } && trigger.Values.All(value => value == 0)
             ? effect.Trigger == 0 && effect.TriggerRate == 0 && effect.TriggerValues.All(value => value == 0)
             : effect.Trigger == trigger.Type && effect.TriggerRate == trigger.Rate
                 && effect.TriggerValues.SequenceEqual(trigger.Values);

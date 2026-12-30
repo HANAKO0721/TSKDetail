@@ -100,22 +100,24 @@ public sealed partial class ClientActionPrediction
 
     // Both forms of the 717 switch are present in the skill array. Only one
     // damage definition is dispatched in the current form.
-    private static IEnumerable<SkillEffectDefinition> CurrentDamageEffects(ActorSnapshot actor, SkillSnapshot skill, int divisor)
+    internal static bool IsFormCondition(SkillEffectDefinition effect, int divisor) =>
+        effect.Apply is 35 or 36 && effect.ApplyRate >= divisor && effect.ApplyValues.Length == 3
+        && (effect.ApplyValues[0], effect.ApplyValues[1], effect.ApplyValues[2]) == (717, 0, 0);
+
+    internal static IEnumerable<SkillEffectDefinition> CurrentDamageEffects(ActorSnapshot actor, SkillSnapshot skill, int divisor)
     {
         bool wing = actor.ActiveEffects.Any(e => e.Type == 717);
         foreach (var effect in ClientSisterTriggers.EffectsBeforeCounter(skill))
         {
             if (effect.Type is < 100 or >= 200) continue;
-            if (effect.Apply is 35 or 36 && effect.ApplyRate >= divisor && effect.ApplyValues.Length == 3
-                && (effect.ApplyValues[0], effect.ApplyValues[1], effect.ApplyValues[2]) == (717, 0, 0)
-                && (effect.Apply == 35) != wing) continue;
+            if (IsFormCondition(effect, divisor) && (effect.Apply == 35) != wing) continue;
             yield return effect;
         }
     }
 
     private static bool HasSingleReactionHit(ActorSnapshot actor, SkillSnapshot skill, int divisor) =>
         CurrentDamageEffects(actor, skill, divisor).ToArray() is { Length: 1 } hits &&
-        hits[0] is { Type: 100 or 101 or 108, Target: 2 or 4 or 21 or 27 or 28 or 45 };
+        hits[0] is { Type: 100 or 101 or 108 or 123, Target: 2 or 4 or 21 or 27 or 28 or 45 } or { Type: 111, Target: 4 };
 
     private static bool IsKnownExHitReaction(SkillSnapshot skill, int divisor)
     {

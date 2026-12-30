@@ -11,7 +11,7 @@ internal sealed class BattleFramePublisher : IDisposable
     private readonly string pipeName;
     private readonly CancellationTokenSource stop = new();
     private readonly Channel<PendingFrame> frames = Channel.CreateBounded<PendingFrame>(
-        new BoundedChannelOptions(32) { FullMode = BoundedChannelFullMode.Wait, SingleReader = true, SingleWriter = true });
+        new BoundedChannelOptions(32) { FullMode = BoundedChannelFullMode.Wait, SingleReader = true, SingleWriter = false });
     private readonly Task worker;
     private int nextConnection;
     private int connection;

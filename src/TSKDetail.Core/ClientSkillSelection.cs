@@ -81,7 +81,7 @@ public static class ClientSkillSelection
         bool sister = actor.ActiveEffects.Any(e => e.Type == 30039);
         foreach (var effect in skill.Effects)
         {
-            if (effect.Type is 356 or 359) break;
+            if (effect.Type is 356 or 359 or 733 or 749 or 761) break;
             if (effect.Type is not (724 or 731 or 741 or 743 or 748 or 754)) continue;
             int[] v = effect.Values;
             if (v.Length < 2) return null;
@@ -127,6 +127,8 @@ public static class ClientSkillSelection
                         86 when effect.ApplyValues.Length > 0 => actor.Reincarnation?.Level >= effect.ApplyValues[0],
                         92 when effect.ApplyValues.Length > 0 => actor.ExplosionLevel >= effect.ApplyValues[0],
                         97 when effect.ApplyValues.Length > 0 => actor.Craving?.Level >= effect.ApplyValues[0],
+                        99 when effect.ApplyValues.Length > 0 => actor.HolyBell is { } bell ? bell.Enabled && bell.Level >= effect.ApplyValues[0] : null,
+                        1000 or 1001 or 1002 => ClientSkillContext.Applies(battle, actor, effect),
                         _ => null
                     };
                     if (active is null) return null;

@@ -7,7 +7,7 @@ namespace TSKDetail.GameReader;
 
 internal static class GameActorCapture
 {
-    internal static ActorSnapshot Read(TSKBattleNote note, bool player)
+    internal static ActorSnapshot Read(TSKBattleNote note, bool player, int? playerRush = null)
     {
         // This reflects the same active note icon used to count linked lanes in the battle view.
         bool? unison = note.noteView?.IsUnisonObject;
@@ -15,6 +15,12 @@ internal static class GameActorCapture
         {
             Lane = note.LaneId,
             Unit = ReadUnit(note.UnitData),
+            ObservedPanel = playerRush is int rush && !note.isDead && !note.isDefeat ? new ObservedPanelSnapshot
+            {
+                BaseAttack = note.GetBaseAttack(), Attack = note.GetAttack(false), Critical = note.GetCritical(),
+                CriticalMultiplier = TSKBattleCalculationManager.CriticalOffset(true, note, 0, rush),
+                Rush = rush, Weight = note.GetWeight()
+            } : null,
             NoteBattleMode = (int)note.BattleMode,
             ForceStunSource = note.ForceStunTriggerSource,
             ForceStunAttacker = BattleFrameCapture.ReadNoteReference(note.ForceStunTriggerAttacker),
@@ -78,6 +84,19 @@ internal static class GameActorCapture
                 RushInterval = note.cravingRushInterval,
                 RushAccumulated = note.cravingRushAccum
             },
+            HolyBell = new HolyBellSnapshot
+            {
+                Enabled = note.isHolyBell,
+                Level = note.holyBellLv,
+                Maximum = note.holyBellMax
+            },
+            // The game fixes these values for the duration of the current skill.
+            Renki = note.isRenki ? note.RenkiForSkill : null,
+            RenkiMaximum = note.renkiMax,
+            SumiLevel = note.isSumiLv ? note.SumiLvForApply : null,
+            SumiMaximum = note.sumiLvMax,
+            LastSumiFronts = note.SumiLastFronts?.ToArray(),
+            PresentNotes = ReadPresentNotes(note.presentList),
             NoteStatus = note.noteStatus,
             ActionCount = note.TurnCount,
             Ct = note.CT,
@@ -137,6 +156,30 @@ internal static class GameActorCapture
         WeakGaugeSkills = ReadList(unit.WeakGaugeSkillData, GameSkillCapture.Read),
         WeakGaugeSpecialSkills = ReadList(unit.WeakGaugeSpSkillData, GameSkillCapture.Read)
     };
+
+    private static PresentNoteSnapshot[]? ReadPresentNotes(Il2CppSystem.Collections.Generic.List<TSKBattleNote.PresentData>? list)
+    {
+        if (list is null || list.Count == 0)
+            return null;
+        var items = new List<PresentNoteSnapshot>(list.Count);
+        for (int i = 0; i < list.Count; i++)
+        {
+            if (list[i] is not { } entry)
+                continue;
+            TSKBattleNote? caster = entry.caster;
+            bool hasCaster = caster;
+            items.Add(new PresentNoteSnapshot
+            {
+                Id = entry.id,
+                Position = entry.position,
+                CasterLane = hasCaster ? caster!.LaneId : -1,
+                CasterUnitId = hasCaster ? caster!.UnitData?.Id ?? 0 : 0,
+                IsReserved = entry.isReserve,
+                Effect = entry.skillData is { } skill ? ReadEffect(skill) : null
+            });
+        }
+        return items.Count > 0 ? items.ToArray() : null;
+    }
 
     private static int[] ReadCounts(Il2CppStructArray<int>? counts)
     {

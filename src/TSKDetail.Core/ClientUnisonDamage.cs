@@ -5,9 +5,10 @@ internal static class ClientUnisonDamage
 {
     internal static ClientDamageBranch? Estimate(BattleSnapshot battle, IReadOnlyList<ActorSnapshot> members,
         long attackSum, IReadOnlyDictionary<int, string> names, out string issue, out ClientDamageBranch? net, out double reflection,
-        out (long Low, long High)? weak)
+        out (long Low, long High)? weak, out (long Low, long High)? hpAtFloor, ClientDamageBranch? projectedHp = null)
     {
         weak = null;
+        hpAtFloor = null;
         issue = "";
         net = null;
         reflection = 0;
@@ -37,7 +38,7 @@ internal static class ClientUnisonDamage
         var floorRolls = !personal && team.WeakHpState!.MinimumHp > 0 ? new List<long[]>(targets.Length) : null;
         bool reacts = targets.Any(t => t.ActiveEffects.Any(e => e.Type is 306 or 307 or 916));
         // Team.get_GetUnitCount includes Notes with a valid unit even if the packet skips stealth.
-        int divisor = battle.Enemies.Count;
+        int divisor = battle.Enemies.Count(e => !e.IsDead && !e.IsDefeated);
         foreach (var target in targets)
         {
             int? relation = ClientAttributeFormula.ResolveCompatibility(battle, lead, target, true);
@@ -48,7 +49,7 @@ internal static class ClientUnisonDamage
             }
             if (!ClientAttributeFormula.TryCalculateAttributeMultiplier(battle, lead, true, match, rush, out float attribute, out issue)
                 || !ClientDamageCorrections.TryPrepare(battle, lead, target, 3, true, names, out var corrections, out issue,
-                    targetCount: targets.Length, unisonMembers: members))
+                    targetCount: divisor, unisonMembers: members))
                 return null;
             float raw = attackSum * attribute * rate * factor;
             var effects = target.ActiveEffects;
@@ -61,12 +62,14 @@ internal static class ClientUnisonDamage
                 long value = corrections.Apply((long)Math.Ceiling(raw *
                     (1f + ClientDamageFormula.BattleRate(roll, calc.CorrectionDivisor)) * corrections.DownMultiplier / divisor), false);
                 if (fieldRate != 0) value += ClientHitOutcome.Scale(value, fieldRate, calc.CorrectionDivisor);
-                if (laneRolls != null) laneRolls[roll] = value;
                 if (reacts && team.Hp > 0 && team.Barrier == null)
                     reflection += ClientHitOutcome.TotalReflection(effects, value, calc.CorrectionDivisor);
-                long hp = value;
-                if (absorbed > 0 && !personal && team.Barrier == null)
-                    hp -= ClientHitOutcome.Scale(value, absorbed, calc.CorrectionDivisor);
+                long drain = absorbed > 0 && !personal && team.Barrier == null
+                    ? ClientHitOutcome.Scale(value, absorbed, calc.CorrectionDivisor) : 0;
+                if (team.Barrier == null)
+                    value = ClientHitOutcome.ApplyDamageBlockingAuras(target, value);
+                if (laneRolls != null) laneRolls[roll] = value;
+                long hp = value - drain;
                 minHere = Math.Min(minHere, value);
                 maxHere = Math.Max(maxHere, value);
                 minNet = Math.Min(minNet, hp);
@@ -102,12 +105,33 @@ internal static class ClientUnisonDamage
             return new(0, 0, 0);
         }
         long floor = team.WeakHpState.MinimumHp;
-        if (floor > 0 && max > team.Hp - floor)
+        if (floor > 0)
         {
-            long room = Math.Max(0, team.Hp - floor);
-            var group = ClientDamageFormula.ClipGroupAtFloor(floorRolls!, room);
-            if (!reacts) net = group;
-            return group;
+            var hp = projectedHp ?? new ClientDamageBranch(team.Hp, team.Hp, team.Hp);
+            long minRoom = Math.Max(0, hp.Minimum - floor), maxRoom = Math.Max(0, hp.Maximum - floor);
+            if (max > minRoom)
+            {
+                // Constrain each reachable HP endpoint separately. A finisher can have
+                // room on a low roll even when the preceding mean already hits the cap.
+                double available = Math.Max(0, hp.Mean - floor);
+                double mean = min >= available ? available
+                    : ClientDamageFormula.ClipGroupAtFloor(floorRolls!, Math.Max(0, team.Hp - floor)).Mean;
+                var group = new ClientDamageBranch(Math.Min(min, minRoom), Math.Min(max, maxRoom), mean);
+                if (!reacts)
+                {
+                    net = group;
+                    hpAtFloor = (Math.Max(floor, hp.Minimum - max), Math.Max(floor, hp.Maximum - min));
+                }
+                return group;
+            }
+        }
+        // At zero HP the recorded packet stays uncut. Its net loss, however,
+        // cannot be subtracted as one rounded mean from both HP endpoints.
+        if (floor == 0 && !reacts && projectedHp is { } remaining && max >= remaining.Minimum)
+        {
+            hpAtFloor = (Math.Max(0, remaining.Minimum - max), Math.Max(0, remaining.Maximum - min));
+            if (min >= remaining.Maximum) net = remaining;
+            return new(min, max, sum / rolls);
         }
         if (max < team.Hp && team.Hp <= team.MaxHp)
             net = new(minLoss, maxLoss, loss / rolls);

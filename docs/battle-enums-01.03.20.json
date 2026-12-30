@@ -1,5 +1,5 @@
 {
-  "ClientVersion": "01.03.18",
+  "ClientVersion": "01.03.20",
   "Unity": "2021.3.25f1",
   "Metadata": 29,
   "Enums": {
@@ -95,6 +95,7 @@
       "AttackEffectTimeDownHitCount": 120,
       "AttackMaxHp": 121,
       "AttackSpecificCount": 122,
+      "AttackRenki": 123,
       "KnockBack": 200,
       "NoteMove": 201,
       "Warp": 202,
@@ -311,6 +312,7 @@
       "LilyBud": 445,
       "LilyFlower": 446,
       "DmgUpExplosionLv": 447,
+      "DmgUpRoleOutCount": 449,
       "Poison": 500,
       "Paralysis": 501,
       "Panic": 502,
@@ -394,6 +396,13 @@
       "DelusionLv": 757,
       "CravingLv": 758,
       "RushAddImmediate": 759,
+      "SetPresentNote": 761,
+      "HolyBellLv": 762,
+      "HolyBellLvChange": 763,
+      "SumiExpand": 764,
+      "SumiLv": 765,
+      "Renki": 766,
+      "RenkiChange": 767,
       "EffectChange": 760,
       "PassiveExUp": 900,
       "PassiveStunBuffRelease": 901,
@@ -476,7 +485,8 @@
       "EnchantDamageAtkUp": 3015,
       "EnchantUnisonGetExUp": 3016,
       "TeamEffectElementalBrand": 5000,
-      "TimeLineFlameWorld": 6000
+      "TimeLineFlameWorld": 6000,
+      "ZoneSumizome": 6001
     },
     "TSKBattleSkillData/EffectType": {
       "None": 0,
@@ -678,6 +688,7 @@
       "SelfDebuffCount": 95,
       "DelusionLv": 96,
       "CravingLv": 97,
+      "HolyBellLv": 99,
       "EquipNormalAttackCritical": 100,
       "EquipType": 101,
       "EquipRace": 102,
@@ -685,7 +696,10 @@
       "EquipRumbleWin": 104,
       "EquipChargeAttack": 105,
       "EquipDamge": 106,
-      "AllyTeamUnisonCount": 200
+      "AllyTeamUnisonCount": 200,
+      "UnisonRaceEachCount": 1000,
+      "SumiLv": 1001,
+      "Renki": 1002
     },
     "TSKBattleSkillData/TriggerType": {
       "StartCTAfter": 1,
@@ -832,7 +846,8 @@
       "AllySpecifiedAttributeUseEx1": 34,
       "AllySpecifiedAttributeUseEx2": 35,
       "AllyChargeAttackOther": 36,
-      "AllyAttributeOrRaceChargeAttack": 37
+      "AllyAttributeOrRaceChargeAttack": 37,
+      "UnisonLeaderAttack": 39
     },
     "TSKBattleSpecificSkillData/SubCondition": {
       "ExSkill1": 1,

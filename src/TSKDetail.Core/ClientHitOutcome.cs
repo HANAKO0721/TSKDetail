@@ -152,10 +152,10 @@ public readonly struct ClientHitOutcome
         long recordedReflection = 0;
         long drain = 0;
         long damage = incomingDamage;
-        var removed = new List<int>();
+        List<int>? removed = target.ActiveEffects.Count == 0 ? null : new List<int>();
 
         // The native correction routine skips all Note effects when the defending team has a shield.
-        if (targetBarrier is null)
+        if (targetBarrier is null && target.ActiveEffects.Count != 0)
         {
             IReadOnlyList<EffectSnapshot> effects = target.ActiveEffects;
             if (targetHp > 0)
@@ -222,11 +222,11 @@ public readonly struct ClientHitOutcome
                 AddCounterRecipientIssue(ref counterIssue, caster.Lane, $"次数屏障反击前移 · {fieldIssue}");
         }
         // The shared team can reach zero in SetDamage before the Note dispatches its hit counters.
-        IReadOnlyList<ClientHitCounterProjection> counters = defendingTeam.Hp > 0 && (!targetUsesPersonalHp || target.Hp > damage)
+        IReadOnlyList<ClientHitCounterProjection> counters = target.ActiveEffects.Count != 0 && defendingTeam.Hp > 0 && (!targetUsesPersonalHp || target.Hp > damage)
             ? ProjectHitCounters(battle, target, !isPlayerAttack, barrierCounter, removed, ref counterIssue) : Array.Empty<ClientHitCounterProjection>();
         outcome = new ClientHitOutcome(incomingDamage, damage, recordedDamage, damageTaken, healed, recordedReflection,
             reflectionTaken, reflected, drain, blockedByBarrier, blockedByWeakGauge, weakGauge, weakGaugeIssue,
-            targetBarrier, attackerBarrier, counters, barrierCounter, counterIssue, removed);
+            targetBarrier, attackerBarrier, counters, barrierCounter, counterIssue, (IReadOnlyList<int>?)removed ?? Array.Empty<int>());
         return true;
     }
 

@@ -9,7 +9,7 @@ build.ps1
 
 # 仅纳入编译必需的枚举/效果定义与 README 配图，排除本地研究记录
 docs/*
-!docs/battle-enums-01.03.18.json
+!docs/battle-enums-01.03.20.json
 !docs/client-effect-types.json
 !docs/images/
 !docs/images/**

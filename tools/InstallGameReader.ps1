@@ -3,7 +3,7 @@ param(
 )
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
-$package = Join-Path $root 'artifacts\publish\game-reader'
+$package = Join-Path $root 'artifacts\publish\TSKDetail v0.1.2\game-reader'
 $loader = Join-Path $GamePath 'BepInEx\core\BepInEx.Unity.IL2CPP.dll'
 if (-not (Test-Path -LiteralPath $loader -PathType Leaf)) {
     throw "The selected game directory does not contain the BepInEx IL2CPP loader: $GamePath"

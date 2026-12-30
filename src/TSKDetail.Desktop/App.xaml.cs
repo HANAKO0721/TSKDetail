@@ -94,11 +94,11 @@ public partial class App : Application
                 _ = new TimelineOverlay(window, game.Id, connection);
                 window.ClearBattle("等待连接游戏读取组件");
                 window.ShowGameReaderState(connected: false, issue: null);
-            }, DispatcherPriority.Background, stop);
+            }, DispatcherPriority.Normal, stop);
 
             while (!stop.IsCancellationRequested && !game.HasExited)
             {
-                var (packet, view) = connection.ReadView(window.RequestedSelection);
+                var (packet, view) = connection.ReadView(() => window.RequestedSelection);
                 bool connected = packet is not null;
                 string? issue = packet?.Issue;
                 bool stateChanged = lastConnected != connected || issue != lastIssue;
@@ -159,7 +159,7 @@ public partial class App : Application
                         {
                             window.ClearBattle(status);
                             window.ShowGameReaderState(connected, issue);
-                        }, DispatcherPriority.Background, stop);
+                        }, DispatcherPriority.Normal, stop);
                     }
                 }
 
@@ -172,7 +172,7 @@ public partial class App : Application
         {
             Diagnostics.Write("reader-stopped", $"{error.GetType().Name}: {error.Message}");
             if (!stop.IsCancellationRequested)
-                await Dispatcher.InvokeAsync(() => window.ClearBattle("数据处理出现错误，已停止刷新"), DispatcherPriority.Background, stop);
+                await Dispatcher.InvokeAsync(() => window.ClearBattle("数据处理出现错误，已停止刷新"), DispatcherPriority.Normal, stop);
         }
         finally
         {
